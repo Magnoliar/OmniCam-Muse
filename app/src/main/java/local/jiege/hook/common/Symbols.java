@@ -190,7 +190,9 @@ public final class Symbols {
                     for (int i = 0; i < values.length(); i++) decoded.add(decode(values.getString(i)));
                     resolved.put(id, decoded);
                 } else if (missing.has(id)) {
-                    failures.put(id, missing.getString(id));
+                    if (!spec.getJSONObject(id).optBoolean("optional")) {
+                        failures.put(id, missing.getString(id));
+                    }
                 } else {
                     return false;
                 }

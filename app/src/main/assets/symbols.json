@@ -1517,6 +1517,7 @@
     "long"
    ],
    "ret": "void",
+   "optional": true,
    "strings": [
     "com.oplus.blockVibration.delay"
    ],
