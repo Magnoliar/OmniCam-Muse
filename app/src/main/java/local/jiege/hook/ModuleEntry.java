@@ -13,6 +13,7 @@ import local.jiege.hook.common.X10Gates;
 import local.jiege.hook.filterpanel.LegacyFilterPanel;
 import local.jiege.hook.filters.FilterGroupInjector;
 import local.jiege.hook.filters.PresetSelection;
+import local.jiege.hook.food.FoodHalModeFix;
 import local.jiege.hook.gallery.AddressNavigation;
 import local.jiege.hook.gallery.BatchWatermark;
 import local.jiege.hook.gallery.WatermarkSeriesUnlock;
@@ -29,6 +30,7 @@ import local.jiege.hook.masterlut.MasterLutSlots;
 import local.jiege.hook.modestate.ModeStateSplit;
 import local.jiege.hook.natural.NaturalMode;
 import local.jiege.hook.palette.GalleryColorPalette;
+import local.jiege.hook.pop.PopAssetGuard;
 import local.jiege.hook.pop.PopHalModeName;
 import local.jiege.hook.pop.PopPort;
 import local.jiege.hook.seamless.SeamlessBlurGuard;
@@ -36,6 +38,7 @@ import local.jiege.hook.shutter.CameraSoundForced;
 import local.jiege.hook.shutter.ShutterSound;
 import local.jiege.hook.softlight.SoftLight;
 import local.jiege.hook.tilt.TiltShiftCapture;
+import local.jiege.hook.tilt.TiltShiftNative;
 import local.jiege.hook.unlock25mp.Unlock25mp;
 import local.jiege.hook.video.VideoFilterHighSpec;
 import local.jiege.hook.watermark.ModelSpoof;
@@ -182,7 +185,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             Log.i("ModuleEntry", "X10PM camera: no switch on, stock camera (nothing installed)");
             return;
         }
-        if (pop || gr || on.contains("x10_unlock25mp") || on.contains("x10_filters")
+        if (pop || gr || tilt || on.contains("x10_unlock25mp") || on.contains("x10_filters")
                 || on.contains("x10_master_filter") || on.contains("x10_master_color")
                 || on.contains("x10_master_lut") || on.contains("x10_natural")
                 || on.contains("x10_soft_light") || on.contains("x10_diag")) {
@@ -198,16 +201,21 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             PopPort.installCamera(classLoader, CAMERA.equals(param.processName));
             SeamlessBlurGuard.installCamera(classLoader);
             Log.guard("PopPort", "POP HAL mode name", () -> PopHalModeName.installCamera(classLoader));
+            Log.guard("PopPort", "POP asset guard", () -> PopAssetGuard.installCamera(classLoader, param.appInfo.dataDir));
         }
         if (on.contains("x10_filters")) {
             FilterGroupInjector.installCamera(classLoader);
             X10FilterPort.installX10pm(classLoader);
+        }
+        if (on.contains("x10_food") && mounted) {
+            Log.guard("FoodPort", "FineFood HAL mode fix", () -> FoodHalModeFix.installCamera(classLoader));
         }
         if (on.contains("x10_high_pixel")) {
             HighPixelEffects.installCamera(classLoader);
         }
         if (tilt) {
             TiltShiftCapture.installCamera(classLoader);
+            Log.guard("TiltShift", "native tuning", TiltShiftNative::syncFromPrefs);
         }
         if (on.contains("x10_key_launch")) {
             KeyLaunchMode.installCamera(classLoader);
@@ -226,7 +234,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
         }
         if (on.contains("x10_master_color")) MasterColor.installCamera(classLoader);
         if (on.contains("x10_shutter")) ShutterSound.installCamera(classLoader);
-        if (on.contains("x10_mode_state")) ModeStateSplit.installCamera(classLoader);
+        if (on.contains("x10_mode_state") || gr) ModeStateSplit.installCamera(classLoader, gr);
         if (on.contains("x10_video_filter")) VideoFilterHighSpec.installCamera(classLoader);
         if (on.contains("x10_natural")) NaturalMode.installCamera(classLoader);
         if (on.contains("x10_unlock25mp")) Unlock25mp.installCamera(classLoader);

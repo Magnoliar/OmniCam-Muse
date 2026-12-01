@@ -1,6 +1,7 @@
 package local.jiege.ui
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import local.jiege.settings.ModuleSettings
 import local.jiege.settings.X10Switches
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -117,6 +119,7 @@ internal fun X10SwitchScreen(padding: PaddingValues, nestedScroll: NestedScrollC
             revision++
         }
     }
+    var tiltEnabled by remember(revision) { mutableStateOf(store.get(ModuleSettings.X10_TILT)) }
     LazyColumn(
         modifier = Modifier.fillMaxSize().overScrollVertical().nestedScroll(nestedScroll),
         contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
@@ -169,10 +172,46 @@ internal fun X10SwitchScreen(padding: PaddingValues, nestedScroll: NestedScrollC
                                 onCheckedChange = {
                                     checked = it
                                     store.set(sw.key, it)
+                                    if (sw.key == ModuleSettings.X10_TILT) tiltEnabled = it
                                     if (sw.root) pending = true
                                     // The KSU scripts read the file at boot, so it is kept current on every change.
                                     scope.launch(Dispatchers.IO) { X10Root.writeConf(store) }
                                 },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "tilt_tuning") {
+            AnimatedVisibility(visible = tiltEnabled) {
+                Column {
+                    SmallTitle(text = "移轴光学虚化调参")
+                    Card(modifier = cardModifier) {
+                        Column {
+                            SettingPercent(
+                                store = store,
+                                key = ModuleSettings.TILT_BOKEH_BOOST,
+                                title = "高光光斑增益",
+                                summary = "提高焦外高光点光源的线性光能量权重，重启相机后生效",
+                                min = 0,
+                                max = 300,
+                            )
+                            SettingPercent(
+                                store = store,
+                                key = ModuleSettings.TILT_RIM_STRENGTH,
+                                title = "焦外光环亮度",
+                                summary = "模拟球差镜头弥散圆边缘亮环，重启相机后生效",
+                                min = 0,
+                                max = 100,
+                            )
+                            SettingPercent(
+                                store = store,
+                                key = ModuleSettings.TILT_BLUR_SCALE,
+                                title = "虚化半径倍率",
+                                summary = "控制最大弥散圆半径缩放，重启相机后生效",
+                                min = 30,
+                                max = 200,
                             )
                         }
                     }

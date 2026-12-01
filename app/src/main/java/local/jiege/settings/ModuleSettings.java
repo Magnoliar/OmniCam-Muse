@@ -124,6 +124,11 @@ public final class ModuleSettings {
     public static final String KEY_LAUNCH_MODE_ON = "key_launch_mode_on";
     public static final String KEY_LAUNCH_MODE = "key_launch_mode";
 
+    /** X10PM self-developed optical tilt-shift bokeh tuning (percent integers). */
+    public static final String TILT_BOKEH_BOOST = "tilt_bokeh_boost";
+    public static final String TILT_RIM_STRENGTH = "tilt_rim_strength";
+    public static final String TILT_BLUR_SCALE = "tilt_blur_scale";
+
     /** How the quick filter strip opens from the master card / palette entry: FILTER_PANEL_* (integer). */
     public static final String FILTER_PANEL_TRIGGER = "filter_panel_trigger";
     public static final int FILTER_PANEL_NONE = 0;
@@ -172,6 +177,9 @@ public final class ModuleSettings {
 
     public static int defaultInt(String key) {
         if (SHUTTER_VOLUME.equals(key)) return 60;
+        if (TILT_BOKEH_BOOST.equals(key)) return 135;
+        if (TILT_RIM_STRENGTH.equals(key)) return 35;
+        if (TILT_BLUR_SCALE.equals(key)) return 100;
         if (FILTER_PANEL_TRIGGER.equals(key)) return FILTER_PANEL_SWIPE_UP;
         if (NATURAL_SOFTEN.equals(key)) return 0;
         if (MASTER_FILM_DENSITY_C.equals(key) || MASTER_FILM_DENSITY_M.equals(key) || MASTER_FILM_DENSITY_Y.equals(key)) return 100;

@@ -342,8 +342,8 @@
 {
   "VendorTag": "com.oplus.camera.preview.hdr.cap.mode.value",
   "Type": "String",
-  "Count": "6",
-  "Value": "common,professional,night,highPixel,xpan,underWater,telephoto"
+  "Count": "8",
+  "Value": "common,professional,night,highPixel,xpan,underWater,telephoto,fineFood"
 },
 
 {
@@ -370,8 +370,8 @@
 {
   "VendorTag": "com.oplus.camera.capture.hdr.cap.mode.value",
   "Type": "String",
-  "Count": "9",
-  "Value": "common,portrait,professional,night,highPixel,xpan,underWater,telephoto,superText"
+  "Count": "10",
+  "Value": "common,portrait,professional,night,highPixel,xpan,underWater,telephoto,superText,fineFood"
 },
 
 {

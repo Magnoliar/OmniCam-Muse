@@ -9,10 +9,10 @@
 # that the LSPosed hooks read; docs: /workspace/work/re/05_功能开关与干净卸载.md.
 #
 #   key               config variants (variants/<file>/<key>)       other root-side effects
-#   x10_pop           pop  (unit, protobuf, oplus, algo, decision)  basictone/setting_Retro, meishe_lut, lib, app keys, POP staging
-#   x10_tilt          tilt (unit, protobuf, oplus, algo)            app key, mode_data.db rebuilt when it changes
+#   x10_pop           pop  (unit, protobuf, oplus, algo, decision)  basictone/setting_Retro, meishe_lut (+ meishe_lut_pop), lib, app keys, POP staging
+#   x10_tilt          tilt (unit, protobuf, oplus, algo)            app key, mode_data.db rebuilt when it changes, libjiege_native optical bokeh hook
 #   x10_gr            gr   (unit, protobuf, oplus, algo)            meishe_lut (+ payload/meishe_lut_gr GR LUTs), app keys, GR LMT / gallery / watermark staging
-#   x10_food          food (unit, protobuf, oplus)                  app key, mode_data.db rebuilt when it changes
+#   x10_food          food (unit, protobuf, oplus)                  app key (+ fineFood HDR lists), mode_data.db rebuilt when it changes
 #   x10_portrait6x    p6x  (oplus)                                  app keys (max zoom 6, 6(140); no 3rd/4th point)
 #   x10_unlock25mp    -                                             staged 25MP config copies (files/jiege/unlock25mp)
 #   x10_filters / x10_master_filter                                 meishe_lut (module LUTs, also for the gallery)
@@ -130,19 +130,20 @@ x10_label_tree() {
     find "$1" -exec chcon u:object_r:vendor_configs_file:s0 {} \; 2>>"$X10_LOG" || true
 }
 
-# Live directory + the module's extra files, bound over the live directory. ADD_ONLY (optional 4th argument) is a
-# second extra directory whose files are only added, never replacing a file of the same name already there.
+# Live directory + the module's extra files, bound over the live directory. Any remaining arguments are ADD_ONLY
+# extra directories whose files are only added, never replacing a file of the same name already there.
 x10_bind_merged_dir() {
     LIVE=$1
     EXTRA=$2
     DEST=$3
-    ADD_ONLY=${4:-}
+    shift 3
     [ -d "$LIVE" ] || { x10_log "missing live $LIVE"; return 0; }
     rm -rf "$DEST"
     mkdir -p "$DEST"
     cp -a "$LIVE"/. "$DEST"/
     [ -d "$EXTRA" ] && cp -a "$EXTRA"/. "$DEST"/
-    if [ -n "$ADD_ONLY" ] && [ -d "$ADD_ONLY" ]; then
+    for ADD_ONLY in "$@"; do
+        [ -n "$ADD_ONLY" ] && [ -d "$ADD_ONLY" ] || continue
         for FILE in "$ADD_ONLY"/*; do
             [ -f "$FILE" ] || continue
             if [ -e "$DEST/${FILE##*/}" ]; then
@@ -151,7 +152,7 @@ x10_bind_merged_dir() {
                 cp -a "$FILE" "$DEST/"
             fi
         done
-    fi
+    done
     x10_label_tree "$DEST"
     LABEL=$(ls -dZ "$LIVE" 2>/dev/null | awk '{print $1}')
     case "$LABEL" in u:object_r:*) ;; *) LABEL=u:object_r:vendor_configs_file:s0 ;; esac
@@ -193,8 +194,9 @@ x10_mount_etc() {
         x10_bind "$SOURCE" "$X10_CFG/$NAME" "$LABEL"
     done
     if x10_needs_lut_dir; then
-        # GR filter LUTs (gr.{bw,hi.bw,nega,posi}.rgba.bin, not in stock X10PM) only with GR on.
+        # GR filter LUTs (gr.{bw,hi.bw,nega,posi}.rgba.bin) with GR on; POP fisheye mask (fisheyelayer.rgba.bin) with POP on.
         GR_LUTS=
+        POP_LUTS=
         if x10_on x10_gr; then
             GR_LUTS=$X10_PAYLOAD/meishe_lut_gr
             for FILE in "$GR_LUTS"/*; do
@@ -208,7 +210,20 @@ x10_mount_etc() {
                 fi
             done
         fi
-        x10_bind_merged_dir $X10_ODM/etc/camera/meishe_lut "$MODDIR/payload/meishe_lut" "$MODDIR/merged/meishe_lut" "$GR_LUTS"
+        if x10_on x10_pop; then
+            POP_LUTS=$X10_PAYLOAD/meishe_lut_pop
+            for FILE in "$POP_LUTS"/*; do
+                [ -f "$FILE" ] || continue
+                WANT=$(x10_expected_sha "meishe_lut_pop/${FILE##*/}")
+                HAVE=$(sha256sum "$FILE" 2>/dev/null | cut -d ' ' -f 1)
+                if [ -z "$WANT" ] || [ "$WANT" != "$HAVE" ]; then
+                    x10_log "hash mismatch meishe_lut_pop/${FILE##*/}: POP LUTs not added"
+                    POP_LUTS=
+                    break
+                fi
+            done
+        fi
+        x10_bind_merged_dir $X10_ODM/etc/camera/meishe_lut "$MODDIR/payload/meishe_lut" "$MODDIR/merged/meishe_lut" "$GR_LUTS" "$POP_LUTS"
     fi
     if x10_on x10_pop; then
         BT_EXTRA=$MODDIR/merged/basictone_extra
@@ -284,6 +299,7 @@ x10_app_prefs() {
     PREVIEW=$X10_STOCK_PREVIEW_HDR
     case " $WANT " in *" gr "*) CAPTURE="$CAPTURE,gr"; PREVIEW="$PREVIEW,gr" ;; esac
     case " $WANT " in *" pop "*) CAPTURE="$CAPTURE,retroCamera" ;; esac
+    case " $WANT " in *" food "*) CAPTURE="$CAPTURE,fineFood"; PREVIEW="$PREVIEW,fineFood" ;; esac
     [ "$CAPTURE" != "$X10_STOCK_CAPTURE_HDR" ] && x10_pref_set com.oplus.camera.capture.hdr.cap.mode.value "$CAPTURE"
     [ "$PREVIEW" != "$X10_STOCK_PREVIEW_HDR" ] && x10_pref_set com.oplus.camera.preview.hdr.cap.mode.value "$PREVIEW"
     case " $WANT " in *" pop "*) x10_pref_set com.oplus.feature.retro.camera.support 1 ;; esac
@@ -376,6 +392,10 @@ x10_app_files() {
         # GR filter LUTs (the native LUT remap serves /odm/etc/camera/meishe_lut reads from this copy).
         for NAME in $(ls "$X10_PAYLOAD/meishe_lut_gr" 2>/dev/null); do
             if on x10_gr; then cp -f "$X10_PAYLOAD/meishe_lut_gr/$NAME" "$POP_DIR/meishe_lut/$NAME"; else rm -f "$POP_DIR/meishe_lut/$NAME"; fi
+        done
+        # POP fisheye mask asset (fisheyelayer.rgba.bin).
+        for NAME in $(ls "$X10_PAYLOAD/meishe_lut_pop" 2>/dev/null); do
+            if on x10_pop; then cp -f "$X10_PAYLOAD/meishe_lut_pop/$NAME" "$POP_DIR/meishe_lut/$NAME"; else rm -f "$POP_DIR/meishe_lut/$NAME"; fi
         done
     else
         rm -rf "$POP_DIR/meishe_lut"

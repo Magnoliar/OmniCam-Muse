@@ -11,11 +11,11 @@
 
 namespace x10gates {
 
-enum Gate { Pop, Gr, Unlock25mp, Filters, MasterFilter, MasterColor, MasterLut, Natural, SoftLight, Diag, Count };
+enum Gate { Pop, Tilt, Gr, Unlock25mp, Filters, MasterFilter, MasterColor, MasterLut, Natural, SoftLight, Diag, Count };
 
-inline constexpr const char *kKeys[Count] = {"x10_pop", "x10_gr", "x10_unlock25mp", "x10_filters", "x10_master_filter",
-                                             "x10_master_color", "x10_master_lut", "x10_natural", "x10_soft_light",
-                                             "x10_diag"};
+inline constexpr const char *kKeys[Count] = {"x10_pop", "x10_tilt", "x10_gr", "x10_unlock25mp", "x10_filters",
+                                             "x10_master_filter", "x10_master_color", "x10_master_lut", "x10_natural",
+                                             "x10_soft_light", "x10_diag"};
 inline constexpr char kFile[] = "/data/user/0/com.oplus.camera/files/jiege/x10pm_gates";
 inline bool gGates[Count] = {};
 

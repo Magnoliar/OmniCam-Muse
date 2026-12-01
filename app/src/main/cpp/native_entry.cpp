@@ -36,6 +36,7 @@ void onLibraryLoaded(const char *name, void *handle) {
     if (x10gates::on(x10gates::Gr) || x10gates::on(x10gates::MasterColor)) onLibraryLoadedForGr(installHook, name, handle);
     if (x10gates::on(x10gates::SoftLight)) onLibraryLoadedForSoftLight(installHook, name, handle);
     if (x10gates::on(x10gates::MasterLut)) onLibraryLoadedForLutSlots(installHook, name, handle);
+    if (x10gates::on(x10gates::Tilt)) onLibraryLoadedForTiltShift(installHook, name, handle);
 }
 
 // The library is also loaded in system_server and the gallery (release license check). Patching libc
@@ -74,10 +75,13 @@ LibraryLoadedCallback native_init(const NativeApiEntries *entries) {
     installHook = entries->hook;
     x10gates::load();
     if (device::isX10pm()) {
-        __android_log_print(ANDROID_LOG_INFO, "MuseHookGuard", "X10PM gates pop=%d gr=%d 25mp=%d filters=%d masterFilter=%d "
+        __android_log_print(ANDROID_LOG_INFO, "MuseHookGuard", "X10PM gates pop=%d tilt=%d gr=%d 25mp=%d filters=%d masterFilter=%d "
                             "masterColor=%d masterLut=%d natural=%d softLight=%d diag=%d",
-                            x10gates::gGates[0], x10gates::gGates[1], x10gates::gGates[2], x10gates::gGates[3], x10gates::gGates[4],
-                            x10gates::gGates[5], x10gates::gGates[6], x10gates::gGates[7], x10gates::gGates[8], x10gates::gGates[9]);
+                            x10gates::gGates[x10gates::Pop], x10gates::gGates[x10gates::Tilt], x10gates::gGates[x10gates::Gr],
+                            x10gates::gGates[x10gates::Unlock25mp], x10gates::gGates[x10gates::Filters],
+                            x10gates::gGates[x10gates::MasterFilter], x10gates::gGates[x10gates::MasterColor],
+                            x10gates::gGates[x10gates::MasterLut], x10gates::gGates[x10gates::Natural],
+                            x10gates::gGates[x10gates::SoftLight], x10gates::gGates[x10gates::Diag]);
     }
     // The libc path hooks serve the staged / remapped files of these switches only.
     if (x10gates::on(x10gates::Pop) || x10gates::on(x10gates::Gr) || x10gates::on(x10gates::Unlock25mp)

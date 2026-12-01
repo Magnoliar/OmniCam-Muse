@@ -83,7 +83,7 @@ internal fun SettingSwitch(
     )
 }
 
-/** A 0-100 slider bound to one integer module setting; saved when the drag ends. */
+/** A percentage slider bound to one integer module setting; saved when the drag ends. */
 @Composable
 internal fun SettingPercent(
     store: SettingsStore,
@@ -91,16 +91,19 @@ internal fun SettingPercent(
     title: String,
     enabled: Boolean = true,
     summary: String? = null,
+    min: Int = 0,
+    max: Int = 100,
 ) {
-    var value by remember { mutableStateOf(store.getInt(key)) }
+    var value by remember { mutableStateOf(store.getInt(key).coerceIn(min, max)) }
     BasicComponent(
         title = title,
         summary = if (summary == null) "$value%" else "$value%，$summary",
         bottomAction = {
             Slider(
-                value = value / 100f,
-                onValueChange = { value = Math.round(it * 100) },
+                value = value.toFloat(),
+                onValueChange = { value = Math.round(it).coerceIn(min, max) },
                 onValueChangeFinished = { store.setInt(key, value) },
+                valueRange = min.toFloat()..max.toFloat(),
                 enabled = enabled,
                 modifier = Modifier.padding(top = 8.dp),
             )

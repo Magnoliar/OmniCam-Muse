@@ -29,6 +29,9 @@ const char *face200mRemapPath(const char *path, char *buf, size_t n);
 // Soft light replacement (soft_light.cpp): called for every library the camera process loads.
 void onLibraryLoadedForSoftLight(HookFunction hook, const char *name, void *handle);
 
+// Self-developed optical tilt-shift bokeh engine (tiltshift/tiltshift_hook.cpp, X10PM).
+void onLibraryLoadedForTiltShift(HookFunction hook, const char *name, void *handle);
+
 // GR port: called for every library the camera process loads.
 void onLibraryLoadedForGr(HookFunction hook, const char *name, void *handle);
 // True while BasicTone processes a master capture (set by the GR port's processCore hook).

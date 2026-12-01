@@ -47,6 +47,15 @@ struct CombineLut {
     size_t checkCount;
 };
 
+struct TiltShift {
+    const char *buildId;
+    uint32_t loadLib;
+    uint32_t globalLib;
+    uint32_t process;
+    const hookguard::Check *checks;
+    size_t checkCount;
+};
+
 inline const Algo *algo() {
     static const Algo x9u{x9u::kAlgoBuildId, x9u::kGetSettingInt, x9u::kAlgoChecks, std::size(x9u::kAlgoChecks)};
     static const Algo x10{x10pm::kAlgoBuildId, x10pm::kGetSettingInt, x10pm::kAlgoChecks, std::size(x10pm::kAlgoChecks)};
@@ -73,6 +82,12 @@ inline const Hdrt *hdrt() {
 inline const CombineLut *combineLut() {
     static const CombineLut x10{"/product/lib64/libCombineLut.so", x10pm::kCombineLutBuildId, x10pm::kCombineLutChecks,
                                 std::size(x10pm::kCombineLutChecks)};
+    return device::isX10pm() ? &x10 : nullptr;
+}
+
+inline const TiltShift *tiltShift() {
+    static const TiltShift x10{x10pm::kAlgoBuildId, x10pm::kTiltSiftLoadLib, x10pm::kGTiltShiftLib,
+                               x10pm::kTiltShiftProcess, x10pm::kTiltShiftChecks, std::size(x10pm::kTiltShiftChecks)};
     return device::isX10pm() ? &x10 : nullptr;
 }
 

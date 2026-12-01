@@ -36,6 +36,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import gen_feature_config  # noqa: E402
+import gen_pop_assets  # noqa: E402
 import gr_luts  # noqa: E402
 
 REPO = HERE.parent.parent
@@ -530,16 +531,27 @@ def _entry(tag: str, typ: str, count: str, value: str) -> str:
     return f'{{\n  "VendorTag": "{tag}",\n  "Type": "{typ}",\n  "Count": "{count}",\n  "Value": "{value}"\n}}'
 
 
+def _hdr_with_feats(base: str, feats) -> str:
+    val = base
+    if "gr" in feats:
+        val += ",gr"
+    if "food" in feats:
+        val += ",fineFood"
+    return val
+
+
 def oplus_camera_config(text: str, feats=ALL) -> str:
     for tag, *_ in NEW_TAGS:
         assert f'"{tag}"' not in text, tag
     for tag in PORTRAIT_REMOVED:
         assert f'"{tag}"' not in text, f"{tag} now in stock: review the portrait 6x scheme"
+    preview_new = _hdr_with_feats(STOCK_PREVIEW_HDR, feats)
+    capture_new = _hdr_with_feats(STOCK_CAPTURE_HDR, feats)
     for tag, stock_count, stock, new in (
-            ("com.oplus.camera.preview.hdr.cap.mode.value", "6", STOCK_PREVIEW_HDR, STOCK_PREVIEW_HDR + ",gr"),
-            ("com.oplus.camera.capture.hdr.cap.mode.value", "9", STOCK_CAPTURE_HDR, STOCK_CAPTURE_HDR + ",gr")):
+            ("com.oplus.camera.preview.hdr.cap.mode.value", "6", STOCK_PREVIEW_HDR, preview_new),
+            ("com.oplus.camera.capture.hdr.cap.mode.value", "9", STOCK_CAPTURE_HDR, capture_new)):
         old = _entry(tag, "String", stock_count, stock)
-        text = once(text, old, _entry(tag, "String", str(new.count(",") + 1), new) if "gr" in feats else old, tag)
+        text = once(text, old, _entry(tag, "String", str(new.count(",") + 1), new) if new != stock else old, tag)
     for tag, typ, count, stock, new in PORTRAIT_EDITS:
         assert new.count(",") + 1 == int(count) + (1 if typ == "String" else 0)
         old = _entry(tag, typ, count, stock)
@@ -561,9 +573,8 @@ def oplus_camera_config(text: str, feats=ALL) -> str:
     d = {e["VendorTag"]: e for e in json.loads(text, strict=False)}
     for tag, typ, count, value, feat in NEW_TAGS:
         assert (d.get(tag) == {"VendorTag": tag, "Type": typ, "Count": count, "Value": value}) if feat in feats else tag not in d, tag
-    gr = "gr" in feats
-    assert d["com.oplus.camera.capture.hdr.cap.mode.value"]["Count"] == ("10" if gr else "9")
-    assert d["com.oplus.camera.preview.hdr.cap.mode.value"]["Count"] == ("8" if gr else "6")  # stock: Count 6 for 7 items
+    assert d["com.oplus.camera.capture.hdr.cap.mode.value"]["Count"] == str(capture_new.count(",") + 1)
+    assert d["com.oplus.camera.preview.hdr.cap.mode.value"]["Count"] == ("6" if preview_new == STOCK_PREVIEW_HDR else str(preview_new.count(",") + 1))
     p6 = "p6x" in feats
     assert d["com.oplus.portrait.max.zoom.value"]["Value"] == ("6" if p6 else "3")
     pz = d["com.oplus.available.none.sat.portrait.all.zoomvalues"]
@@ -619,15 +630,69 @@ def subsets(feats):
             yield frozenset(combo)
 
 
+def _write_hashes() -> None:
+    (OUT / "SHA256SUMS").write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(OUT).as_posix()}\n"
+        for p in sorted(OUT.rglob("*")) if p.is_file() and p.name not in ("README.md", "SHA256SUMS")
+    ), encoding="utf-8")
+
+
+def refresh_assets() -> None:
+    """Refresh derived POP/GR assets, fineFood HDR variant edits, and SHA256SUMS without requiring a firmware dump."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    pop_dir = OUT / "meishe_lut_pop"
+    pop_dir.mkdir(parents=True, exist_ok=True)
+    fisheye = gen_pop_assets.build_fisheyelayer()
+    gen_pop_assets.verify_bytes(fisheye)
+    (pop_dir / "fisheyelayer.rgba.bin").write_bytes(fisheye)
+
+    gr_dir = OUT / "meishe_lut_gr"
+    gr_dir.mkdir(parents=True, exist_ok=True)
+    for name, data in gr_luts.build(REPO).items():
+        (gr_dir / name).write_bytes(data)
+
+    cfg_dir = OUT / "variants/oplus_camera_config"
+    if cfg_dir.is_dir():
+        for p in sorted(cfg_dir.iterdir()):
+            if not p.is_file():
+                continue
+            feats = set(p.name.split("+"))
+            text = p.read_text("utf-8")
+            for tag, stock_count, base in (
+                ("com.oplus.camera.preview.hdr.cap.mode.value", "6", STOCK_PREVIEW_HDR),
+                ("com.oplus.camera.capture.hdr.cap.mode.value", "9", STOCK_CAPTURE_HDR),
+            ):
+                new_val = _hdr_with_feats(base, feats)
+                new_count = stock_count if new_val == base else str(new_val.count(",") + 1)
+                pat = re.compile(
+                    r'(\{\s*"VendorTag":\s*"' + re.escape(tag) + r'",\s*"Type":\s*"String",\s*"Count":\s*")[^"]+(",\s*"Value":\s*")[^"]+("\s*\})',
+                    re.S,
+                )
+                m = pat.search(text)
+                if not m:
+                    raise RuntimeError(f"missing {tag} in {p}")
+                text = pat.sub(lambda mm: mm.group(1) + new_count + mm.group(2) + new_val + mm.group(3), text, count=1)
+            d = {e["VendorTag"]: e for e in json.loads(text, strict=False)}
+            assert d["com.oplus.camera.capture.hdr.cap.mode.value"]["Value"] == _hdr_with_feats(STOCK_CAPTURE_HDR, feats)
+            assert d["com.oplus.camera.preview.hdr.cap.mode.value"]["Value"] == _hdr_with_feats(STOCK_PREVIEW_HDR, feats)
+            p.write_text(text, encoding="utf-8")
+    _write_hashes()
+    print("Refreshed POP/GR assets, fineFood HDR variants, and SHA256SUMS in", OUT)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dump", default=os.environ.get("X10PM_DUMP", "/workspace/work/dump/x"))
+    ap.add_argument("--refresh-assets", action="store_true")
     args = ap.parse_args()
+    if args.refresh_assets:
+        refresh_assets()
+        return
     dump = Path(args.dump)
     cfg = dump / "odm/etc/camera/config"
     OUT.mkdir(parents=True, exist_ok=True)
     import shutil
-    for stale in ["variants", "unlock25mp", "setting_Retro", "meishe_lut_gr", *FILE_FEATURES]:
+    for stale in ["variants", "unlock25mp", "setting_Retro", "meishe_lut_gr", "meishe_lut_pop", *FILE_FEATURES]:
         target = OUT / stale
         if target.is_dir():
             shutil.rmtree(target)
@@ -668,11 +733,15 @@ def main() -> None:
     write("unlock25mp/oplus_camera_preview_decision_config.json", unlock_25m(decision))
     write("unlock25mp/oplus_camera_preview_decision_config.json.pop", pop_basictone(unlock_25m(decision)))
     write("unlock25mp/oplus_camera_aps_config", aps_thermal(read("oplus_camera_aps_config")))
-    # GR filter LUTs (switch gr only): merged into the bound /odm/etc/camera/meishe_lut by x10pm_lib.sh.
+    # GR & POP filter/mask LUTs (switches gr / pop only): merged into /odm/etc/camera/meishe_lut by x10pm_lib.sh.
     stock_luts = {p.name for p in (dump / "odm/etc/camera/meishe_lut").iterdir()}
     for name, data in gr_luts.build(REPO).items():
         assert name not in stock_luts, f"{name} now in stock meishe_lut: drop it from the GR payload"
         write(f"meishe_lut_gr/{name}", data)
+    fisheye = gen_pop_assets.build_fisheyelayer()
+    gen_pop_assets.verify_bytes(fisheye)
+    assert "fisheyelayer.rgba.bin" not in stock_luts, "fisheyelayer.rgba.bin now in stock meishe_lut"
+    write("meishe_lut_pop/fisheyelayer.rgba.bin", fisheye)
     bt = dump / "odm/etc/camera/basictone/setting"
     for ini in ("SimTool_Master.ini", "SimTool_Photo_Master.ini"):
         stock = (bt / ini).read_bytes().decode("utf-8")
@@ -700,9 +769,7 @@ def main() -> None:
     readme += [f"- {n}: {', '.join(d)}" for n, d in FILE_FEATURES.items()]
     readme += ["", "Outputs (sha256/16):"]
     readme += [f"- {p.relative_to(OUT)}: {sha(p)}" for p in sorted(OUT.rglob("*")) if p.is_file() and p.name not in ("README.md", "SHA256SUMS")]
-    # Full hashes for the on-device check (x10pm_lib.sh verifies a variant before binding it).
-    (OUT / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(OUT).as_posix()}\n"
-                                            for p in sorted(OUT.rglob("*")) if p.is_file() and p.name not in ("README.md", "SHA256SUMS")))
+    _write_hashes()
     (OUT / "README.md").write_text("\n".join(readme) + "\n", encoding="utf-8")
     print("X10PM payload written to", OUT)
 

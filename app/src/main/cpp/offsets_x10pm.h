@@ -17,6 +17,18 @@ constexpr hookguard::Check kAlgoChecks[] = {
     {0xfeb5dc, 0x97d47d2b},  // bl getSettingInt
 };
 
+constexpr uint32_t kTiltSiftLoadLib = 0xd27680;
+constexpr uint32_t kGTiltShiftLib = 0x1c73ba8;
+constexpr uint32_t kTiltShiftProcess = 0xd28fe0;
+constexpr hookguard::Check kTiltShiftChecks[] = {
+    {0xd27680, 0xd503245f},  // tiltSiftLoadLib +0 (bti c)
+    {0xd27684, 0xa9bc7bfd},  // tiltSiftLoadLib +4 (stp x29, x30, [sp, #-0x40]!)
+    {0xd27688, 0xf9000bfc},  // tiltSiftLoadLib +8 (str x28, [sp, #0x10])
+    {0xd2768c, 0xa90257f6},  // tiltSiftLoadLib +12 (stp x22, x21, [sp, #0x20])
+    {0xd277e0, 0x90007a76},  // adrp x22, 0x1c73000 (gTiltShiftLib page)
+    {0xd277e4, 0xf945d6c8},  // ldr x8, [x22, #0xba8] (gTiltShiftLib)
+};
+
 constexpr char kBasicToneBuildId[] = "a5063513a636e77c73ed2f46ca4edfaa35d1ccd2";
 constexpr hookguard::Check kBasicToneChecks[] = {
     {0x57258, 0xb950ba86},  // +0x10b8 cache key: ldr w6, [x20, #0x10b8]

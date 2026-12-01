@@ -46,16 +46,13 @@ public final class X10Switches {
     static {
         List<Switch> l = new ArrayList<>();
         l.add(new Switch(ModuleSettings.X10_GR, GROUP_MODES, "理光 GR 模式",
-            "GR 模式配置、GR 色调与水印、GR 滤镜 LUT、相册 GR 标识", true,
-            "已补 GR 黑白/硬调黑白/正片/负片 LUT（待上机验证）；RAW 开着时只存 DNG"));
+            "GR 模式配置、GR 色调与水印、HDR 管线 GR 滤镜与独立 RAW 状态、相册 GR 标识", true, null));
         l.add(new Switch(ModuleSettings.X10_POP, GROUP_MODES, "POP 复古相机",
-            "复古模式配置、POP 色调与 LUT、补丁算法库", true,
-            "已改为向 HAL 报 photo_mode 以避开崩溃（待上机验证）；若进入仍崩溃请关闭并提交日志"));
+            "复古模式配置、POP 色调与鱼眼遮罩资产、补丁算法库", true, null));
         l.add(new Switch(ModuleSettings.X10_TILT, GROUP_MODES, "移轴模式",
-            "移轴模式配置与拍照算法；改动后会重建相机模式列表", true,
-            "请保持关闭：X10PM 没有移轴成片算法库 libCaptureBokeh.so，拍照必定崩溃（只有预览可用）"));
+            "移轴模式配置与自研线性光光学虚化光斑引擎；改动后会重建相机模式列表", true, null));
         l.add(new Switch(ModuleSettings.X10_FOOD, GROUP_MODES, "美食模式",
-            "更多模式中的美食；改动后会重建相机模式列表", true, null));
+            "更多模式中的美食、美食滤镜组与安全拍照管线；改动后会重建相机模式列表", true, null));
         l.add(new Switch(ModuleSettings.X10_PORTRAIT6X, GROUP_MODES, "人像 6x（140mm）",
             "人像最大变焦 6x，焦段列表加 6(140)；6x 在长焦半身会话内裁切", true,
             "已修 6x 停流（不再请求第二颗长焦，待上机验证）"));
