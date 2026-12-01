@@ -81,7 +81,7 @@ x10_key() {
 
 # The SHA-256 the generator recorded for a payload file (relative path), or nothing.
 x10_expected_sha() {
-    awk -v f="$1" '$2 == f { print $1 }' "$X10_PAYLOAD/SHA256SUMS" 2>/dev/null
+    tr -d '\r' < "$X10_PAYLOAD/SHA256SUMS" 2>/dev/null | awk -v f="$1" '$2 == f { print $1 }'
 }
 
 x10_mounted() {

@@ -631,10 +631,11 @@ def subsets(feats):
 
 
 def _write_hashes() -> None:
-    (OUT / "SHA256SUMS").write_text("".join(
+    content = "".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(OUT).as_posix()}\n"
         for p in sorted(OUT.rglob("*")) if p.is_file() and p.name not in ("README.md", "SHA256SUMS")
-    ), encoding="utf-8")
+    )
+    (OUT / "SHA256SUMS").write_bytes(content.encode("utf-8"))
 
 
 def refresh_assets() -> None:
@@ -657,7 +658,7 @@ def refresh_assets() -> None:
             if not p.is_file():
                 continue
             feats = set(p.name.split("+"))
-            text = p.read_text("utf-8")
+            text = p.read_text("utf-8").replace("\r\n", "\n")
             for tag, stock_count, base in (
                 ("com.oplus.camera.preview.hdr.cap.mode.value", "6", STOCK_PREVIEW_HDR),
                 ("com.oplus.camera.capture.hdr.cap.mode.value", "9", STOCK_CAPTURE_HDR),
@@ -675,7 +676,7 @@ def refresh_assets() -> None:
             d = {e["VendorTag"]: e for e in json.loads(text, strict=False)}
             assert d["com.oplus.camera.capture.hdr.cap.mode.value"]["Value"] == _hdr_with_feats(STOCK_CAPTURE_HDR, feats)
             assert d["com.oplus.camera.preview.hdr.cap.mode.value"]["Value"] == _hdr_with_feats(STOCK_PREVIEW_HDR, feats)
-            p.write_text(text, encoding="utf-8")
+            p.write_bytes(text.encode("utf-8"))
     _write_hashes()
     print("Refreshed POP/GR assets, fineFood HDR variants, and SHA256SUMS in", OUT)
 
@@ -770,7 +771,7 @@ def main() -> None:
     readme += ["", "Outputs (sha256/16):"]
     readme += [f"- {p.relative_to(OUT)}: {sha(p)}" for p in sorted(OUT.rglob("*")) if p.is_file() and p.name not in ("README.md", "SHA256SUMS")]
     _write_hashes()
-    (OUT / "README.md").write_text("\n".join(readme) + "\n", encoding="utf-8")
+    (OUT / "README.md").write_bytes(("\n".join(readme) + "\n").encode("utf-8"))
     print("X10PM payload written to", OUT)
 
 

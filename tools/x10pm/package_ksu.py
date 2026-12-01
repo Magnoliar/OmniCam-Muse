@@ -23,7 +23,15 @@ def verify_module() -> None:
 
     payload = MODULE_DIR / "x10pm/payload"
     sums_file = payload / "SHA256SUMS"
-    entries = [ln.strip().split(None, 1) for ln in sums_file.read_text("utf-8").splitlines() if ln.strip()]
+    sums_raw = sums_file.read_bytes()
+    if b"\r" in sums_raw:
+        raise RuntimeError(f"CR/CRLF found in SHA256SUMS: {sums_file}")
+    for p in (payload / "variants").rglob("*"):
+        if not p.is_file() or "camera_unit_feature_config.protobuf" in p.parts:
+            continue
+        if b"\r" in p.read_bytes():
+            raise RuntimeError(f"CR/CRLF found in variant config: {p}")
+    entries = [ln.strip().split(None, 1) for ln in sums_raw.decode("utf-8").splitlines() if ln.strip()]
     disk = {
         p.relative_to(payload).as_posix()
         for p in payload.rglob("*")
@@ -87,8 +95,11 @@ def build_zip(apk_path: pathlib.Path, out_zip: pathlib.Path) -> None:
         if bad is not None:
             raise RuntimeError(f"Corrupt zip entry: {bad}")
         for name in zf.namelist():
-            if name.endswith(".sh") and b"\r\n" in zf.read(name):
-                raise RuntimeError(f"CRLF inside zipped script: {name}")
+            if name.endswith(".sh") or name == "x10pm/payload/SHA256SUMS" or (
+                name.startswith("x10pm/payload/variants/") and "/camera_unit_feature_config.protobuf/" not in name
+            ):
+                if b"\r" in zf.read(name):
+                    raise RuntimeError(f"CR/CRLF inside zipped file: {name}")
 
     os.replace(tmp, out_zip)
     print(f"Packaged {out_zip} ({out_zip.stat().st_size} bytes, {entries} entries, embedded {apk_arcname})")
