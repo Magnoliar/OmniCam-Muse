@@ -134,6 +134,11 @@ public final class ModuleSettings {
     public static final int FILTER_PANEL_NONE = 0;
     public static final int FILTER_PANEL_SWIPE_UP = 1;
     public static final int FILTER_PANEL_LONG_PRESS = 2;
+    public static final int FILTER_PANEL_TAP_STRIP = 3;
+    /** Show category quick-jump pills above the live filter strip. */
+    public static final String FILTER_STRIP_CATEGORIES = "filter_strip_categories";
+    /** Tapping the already-centered thumbnail in the live strip opens Palette / Master tuning. */
+    public static final String FILTER_STRIP_TAP_CENTER_TUNE = "filter_strip_tap_center_tune";
 
     /**
      * Find X10 Pro Max feature switches (X10Switches): every feature that is new against the stock camera has its
@@ -180,7 +185,7 @@ public final class ModuleSettings {
         if (TILT_BOKEH_BOOST.equals(key)) return 135;
         if (TILT_RIM_STRENGTH.equals(key)) return 35;
         if (TILT_BLUR_SCALE.equals(key)) return 100;
-        if (FILTER_PANEL_TRIGGER.equals(key)) return FILTER_PANEL_SWIPE_UP;
+        if (FILTER_PANEL_TRIGGER.equals(key)) return FILTER_PANEL_TAP_STRIP;
         if (NATURAL_SOFTEN.equals(key)) return 0;
         if (MASTER_FILM_DENSITY_C.equals(key) || MASTER_FILM_DENSITY_M.equals(key) || MASTER_FILM_DENSITY_Y.equals(key)) return 100;
         if (MASTER_LOOK_PRINT.equals(key) || MASTER_HNCS_INTENT.equals(key) || MASTER_HNCS_CURVE.equals(key)) return 0;
@@ -239,6 +244,8 @@ public final class ModuleSettings {
             case LIVE_PHOTO_PER_MODE:
             case NATURAL_NO_AI_DETAIL:
             case NATURAL_NO_LCE:
+            case FILTER_STRIP_CATEGORIES:
+            case FILTER_STRIP_TAP_CENTER_TUNE:
                 return true;
             default:
                 throw new IllegalArgumentException("Unknown setting " + key);

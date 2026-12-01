@@ -2328,6 +2328,15 @@
     "hideAnimator"
    ]
   },
+  "FilterMenu.showEffectHint": {
+   "kind": "method",
+   "in": "@FilterMenu",
+   "params": [],
+   "ret": "void",
+   "strings": [
+    "showEffectHint, hint text view is null"
+   ]
+  },
   "FilterPresenter.showMenu": {
    "kind": "method",
    "in": "@FilterPresenter",
@@ -2426,6 +2435,63 @@
    ],
    "ret": "int",
    "abstract": true
+  },
+  "FilterStrip.positionOf": {
+   "kind": "method",
+   "in": "@FilterStrip",
+   "params": [
+    "int"
+   ],
+   "ret": "float",
+   "abstract": true
+  },
+  "FilterStrip.selectIndex": {
+   "kind": "method",
+   "in": "@FilterStrip",
+   "params": [
+    "int",
+    "boolean"
+   ],
+   "ret": "void",
+   "invokes": [
+    "@FilterStripCallback.select"
+   ]
+  },
+  "FilterStrip.animateTo": {
+   "kind": "method",
+   "in": "@FilterStrip",
+   "params": [
+    "float",
+    "int",
+    "android.view.animation.Interpolator",
+    "com.oplus.camera.filter.GLProducerRender$ScrollAnimListener"
+   ],
+   "ret": "void",
+   "strings": [
+    "startAnimToPosition, mGLProducer is null."
+   ]
+  },
+  "FilterStrip.cancelScroll": {
+   "kind": "method",
+   "in": "@FilterStrip",
+   "params": [
+    "boolean"
+   ],
+   "ret": "void",
+   "strings": [
+    "cancelScrollAnim"
+   ]
+  },
+  "FilterStrip.clickToScroll": {
+   "kind": "method",
+   "in": "com.oplus.camera.feature.filter.view.HorizontalScrollBar",
+   "params": [
+    "android.view.MotionEvent"
+   ],
+   "ret": "void",
+   "strings": [
+    "scrollToByClick, texture not init, so return"
+   ]
   },
   "FilterMenu.strip": {
    "kind": "field",
@@ -2703,6 +2769,41 @@
     "EffectPanelUIContainer",
     "showRightMenuButton, blur menu is showing, so return"
    ]
+  },
+  "BgManager": {
+   "kind": "class",
+   "strings": [
+    "cancelBlurBackground, not support the function"
+   ]
+  },
+  "BgManager.instance": {
+   "kind": "method",
+   "in": "@BgManager",
+   "static": true,
+   "params": [],
+   "ret": "@BgManager"
+  },
+  "BgManager.defaultParam": {
+   "kind": "method",
+   "in": "@BgManager",
+   "static": true,
+   "params": [],
+   "strings": [
+    "com.oplus.camera.setting.blur.radius"
+   ]
+  },
+  "BgParam": {
+   "kind": "class",
+   "returnOf": "@BgManager.defaultParam"
+  },
+  "BgManager.createDrawable": {
+   "kind": "method",
+   "in": "@BgManager",
+   "params": [
+    "android.view.View",
+    "@BgParam"
+   ],
+   "ret": "android.graphics.drawable.Drawable"
   }
  },
  "gallery": {

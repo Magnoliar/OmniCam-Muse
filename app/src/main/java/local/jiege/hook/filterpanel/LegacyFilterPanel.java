@@ -5,16 +5,26 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Reflection;
@@ -27,45 +37,12 @@ import local.jiege.hook.masterfilter.MasterPresets;
 import local.jiege.settings.ModuleSettings;
 
 /**
- * A swipe up (default) or a long press on the right-hand enter button, as set in the settings app
- * (ModuleSettings.FILTER_PANEL_TRIGGER), opens the stock filter strip (the panel tilt-shift mode
- * opens with a tap) where a tap opens the master preset cards or the palette. The tap keeps its
- * stock behaviour.
- *
- * The cards and the palette pages are one stock list, the "style" pages of FilterPresenter
- * (styleMode: master mode, or a mode with the palette): in master mode the presets (custom ones
- * first, then one per visible filter), with the palette the palette's filters. The strip lists
- * these pages and picks one exactly as a swipe of the cards does (the page indicator's message 3:
- * clamp the page, store it, apply its filter, sync the palette, sync the pager), so a page brings
- * its own adjusted parameters, a custom preset its saved ones, a palette filter its remembered
- * palette and soft light values. While the strip scrolls, the selections of one frame are applied
- * once, for the page it ends on.
- *
- * Opening: the long press opens the menu the way tilt-shift mode's entry does, as the beauty menu's
- * filter menu (BeautyUi.openMenu = FaceBeautyUIManager.t(3) -> FaceBeautyBaseMenu -> BaseMode ->
- * FilterPresenter.showMenu), so the menu state, the hidden controls below and closing with a tap on
- * the preview are the camera's own. Master mode has no beauty feature, so no beauty menu: the beauty
- * menu is what hides the controls below (FaceBeautyUIManager.t ends with CameraUIManager.F9 ->
- * CameraControlUI.Wg(true)) and what makes a tap on the preview close the strip (TouchEventManager
- * d8 revokes the effect panel only while EffectPanelUIContainer.isExpanded(), which only the beauty
- * menu answers true; the filter menu neither answers it nor handles the revoke). In master mode the
- * menu shows its strip, the effect panel is told the filter menu expanded (EffectPanelUi.expand:
- * mode bar and entry buttons hidden) and the controls are hidden by Wg(true) after their visibility
- * is recorded. While the strip is open the panel answers isExpanded() true and a revoke hides the
- * strip (FilterMenu.hideAnimated). When the strip ends, the controls that were visible come back
- * through their own setters (main shutter, thumbnail, switch camera, side shutter) and the panel
- * collapses (EffectPanelUi.collapse, mode bar back). Only inside showMenu the palette (FilterPresenter.palette) and
- * the master cards (com.oplus.feature.effect.style.support) answer false, which leaves the strip.
- * The presenter's palette list flag is set while the strip is open, so its items are the style
- * list's filters. With the palette these are the pages; in master mode the items are built from
- * the preset list: a custom preset shows its preset name, a built-in one its filter's item. Every
- * strip build goes through FilterHelper.setImageResourceHorizontal. Names are the cards': catalog
- * filters by their catalog title, 无 as 标准 (FilterPresenter p3).
- *
- * Strip callbacks (FilterStripHost): current page, range check and selection answer for the
- * pages while the strip is open from a long press. The strip ends when its container fades out
- * (BottomEffectContainer.setVisibilityState), or when the camera shows the menu itself (a tap
- * opens the cards or the palette over the strip).
+ * 实时多缩略图滤镜条与原厂调色盘/大师调参页的双向协同控制器：
+ * 1. 支持单击滤镜入口直接拉起与长曝光同源的 GPU 实时多缩略图滤镜条（长按可直达原厂调色盘/大师调参），
+ *    同时完整兼容原有上滑、长按或关闭等手势模式。
+ * 2. 滤镜条上方挂载动态分组快跳胶囊与「调色盘/调参」入口，零重建平滑滚动，并随滑动实时高亮所属分类。
+ * 3. 在实时滤镜条中再次点击已选中的居中缩略图，可直达当前滤镜的调色盘或大师调参页。
+ * 4. 在原厂调色盘与大师调参页返回按钮旁挂载「滤镜条」入口，支持无损双向切回并保留参数。
  */
 public final class LegacyFilterPanel {
     private static final String TAG = "LegacyFilterPanel";
@@ -75,29 +52,45 @@ public final class LegacyFilterPanel {
     private static final String FILTER_BEAN = "com.oplus.camera.filter.FilterBean";
     private static final String CAMERA = "com.oplus.camera";
     private static final String CONTAINER = "com.oplus.camera.common.view.BottomEffectContainer";
+    private static final String CAPTURE_PARAM_VIEW = "com.oplus.camera.feature.captureparam.view.CaptureParamView";
+    private static final String SCROLL_ANIM_LISTENER = "com.oplus.camera.filter.GLProducerRender$ScrollAnimListener";
     /** Animation of the controls coming back, as CameraControlUI.Wg hides them. */
     private static final int CONTROLS_ANIMATION = 150;
+    private static final long TRANSITION_DEBOUNCE_MS = 260L;
 
     private static final Map<Object, WeakReference<Object>> presenters = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, WeakReference<Object>> beautyUis = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, WeakReference<Object>> effectPanels = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, WeakReference<Object>> controlUis = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, WeakReference<Object>> captureParamViews = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Activity, WeakReference<View>> rightButtons = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, View.OnClickListener> rawClickListeners = Collections.synchronizedMap(new WeakHashMap<>());
     /** Controls hidden for the master strip, and what was visible before (null: none hidden). */
     private static HiddenControls hiddenControls;
     /** The effect panel UI told that the filter menu is expanded (master mode path), or null. */
     private static WeakReference<Object> expandedPanel = new WeakReference<>(null);
     private static final String FILTER_MENU = "pref_filter_menu";
-    /** The presenter whose strip is open from a long press, or null. */
+    /** The presenter whose strip is open, or null. */
     private static Object open;
+    private static WeakReference<Activity> openActivity = new WeakReference<>(null);
     private static boolean openMaster;
     private static boolean savedPaletteList;
-    /** True while the long press runs the filter entry's tap. */
+    /** True while opening the filter strip. */
     private static boolean opening;
-    /** True while FilterPresenter.showMenu runs for the long press. */
+    /** True while FilterPresenter.showMenu runs for the strip. */
     private static boolean stripOnly;
     private static boolean shown;
+    /** True while forwarding directly into OPPO's native Palette / Master tuning panel. */
+    private static boolean bypassTapToStrip;
+    private static long lastTransitionMs;
+    /** Logical category metadata captured when building the current strip. */
+    private static FilterStripOverlay.CategoryMap currentCategories;
+    private static FilterStripOverlay.CategoryMap lastNormalCategories;
+    private static FilterStripOverlay.CategoryMap lastMasterCategories;
+    private static int currentTotal;
+    private static boolean currentReversed;
     /** Custom preset items of the current strip, named by their preset names. */
-    private static final java.util.Set<Object> ownItems = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private static final Set<Object> ownItems = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static int pendingPage = -1;
 
@@ -105,29 +98,34 @@ public final class LegacyFilterPanel {
 
     public static void installCamera(ClassLoader classLoader) {
         final Symbols symbols = Symbols.get();
-        Log.guard(TAG, "instances", () -> trackInstances(symbols));
-        Log.guard(TAG, "long press", () -> hookButton(classLoader));
+        Log.guard(TAG, "instances", () -> trackInstances(symbols, classLoader));
+        Log.guard(TAG, "entry button", () -> hookButton(classLoader));
         Log.guard(TAG, "strip only", () -> hookStripOnly(symbols, classLoader));
         Log.guard(TAG, "strip items", () -> hookItems(symbols, classLoader));
         Log.guard(TAG, "strip callbacks", () -> hookStrip(symbols));
+        Log.guard(TAG, "strip center tap", () -> hookCenterTap(symbols));
+        Log.guard(TAG, "hide effect hint", () -> hookEffectHint(symbols));
         Log.guard(TAG, "menu hide", () -> hookHide(symbols, classLoader));
         Log.guard(TAG, "preview tap", () -> hookPreviewTap(symbols));
         Log.guard(TAG, "strip input tone", () -> hookStripTone(classLoader));
         Log.guard(TAG, "strip draw window", () -> hookDrawWindow(symbols, classLoader));
     }
 
-    /** FilterPresenter, the beauty menu UI, the effect panel and the control UI per activity. */
-    private static void trackInstances(Symbols symbols) {
+    /** FilterPresenter, the beauty menu UI, the effect panel, the control UI, and Master CaptureParamView per activity. */
+    private static void trackInstances(Symbols symbols, ClassLoader classLoader) {
         trackByActivity(symbols.cls("FilterPresenter"), presenters);
         trackByActivity(symbols.cls("BeautyUi"), beautyUis);
         trackByActivity(symbols.cls("EffectPanelUi"), effectPanels);
         trackByActivity(symbols.cls("ControlUi"), controlUis);
+        Class<?> captureParamClass = XposedHelpers.findClassIfExists(CAPTURE_PARAM_VIEW, classLoader);
+        if (captureParamClass != null) {
+            trackByActivity(captureParamClass, captureParamViews);
+        }
     }
 
     private static void trackByActivity(Class<?> type, final Map<Object, WeakReference<Object>> instances) {
         XposedBridge.hookAllConstructors(type, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
-                // The beauty menu UI gets the application context and its presenter, which holds the activity.
                 for (Object arg : param.args) {
                     Activity activity = arg instanceof Context ? activityOf((Context) arg) : null;
                     if (activity == null && arg != null && !(arg instanceof Context)) {
@@ -151,15 +149,87 @@ public final class LegacyFilterPanel {
         return reference == null ? null : reference.get();
     }
 
+    private static View buttonOf(Activity activity) {
+        WeakReference<View> reference = activity == null ? null : rightButtons.get(activity);
+        return reference == null ? null : reference.get();
+    }
+
+    private static final class MenuTapWrapper implements View.OnClickListener {
+        private final View.OnClickListener wrapped;
+
+        MenuTapWrapper(View.OnClickListener wrapped) {
+            this.wrapped = wrapped;
+        }
+
+        @Override public void onClick(View view) {
+            if (!bypassTapToStrip && trigger() == ModuleSettings.FILTER_PANEL_TAP_STRIP && open(view)) {
+                return;
+            }
+            wrapped.onClick(view);
+        }
+    }
+
+    private static boolean isRightEnterButton(View view) {
+        if (view.getId() <= 0) return false;
+        try {
+            return "camera_menu_right_enter_button".equals(view.getResources().getResourceEntryName(view.getId()));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void hookButton(ClassLoader classLoader) {
-        XposedHelpers.findAndHookMethod("com.oplus.camera.ui.effectcontainer.MenuRightButton", classLoader, "onAttachedToWindow", new XC_MethodHook() {
+        final Class<?> menuButtonClass = XposedHelpers.findClass("com.oplus.camera.ui.effectcontainer.MenuRightButton", classLoader);
+        XposedHelpers.findAndHookMethod(View.class, "setOnClickListener", View.OnClickListener.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (!menuButtonClass.isInstance(param.thisObject)) return;
+                View button = (View) param.thisObject;
+                if (!isRightEnterButton(button)) return;
+                View.OnClickListener listener = (View.OnClickListener) param.args[0];
+                if (listener != null && !(listener instanceof MenuTapWrapper)) {
+                    rawClickListeners.put(button, listener);
+                    param.args[0] = new MenuTapWrapper(listener);
+                }
+            }
+        });
+        XposedHelpers.findAndHookMethod(menuButtonClass, "onAttachedToWindow", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 View button = (View) param.thisObject;
-                if (button.getId() <= 0 || !"camera_menu_right_enter_button".equals(button.getResources().getResourceEntryName(button.getId()))) return;
-                button.setOnLongClickListener(view -> trigger() == ModuleSettings.FILTER_PANEL_LONG_PRESS && open(view));
+                if (!isRightEnterButton(button)) return;
+                Activity activity = activityOf(button.getContext());
+                if (activity != null) rightButtons.put(activity, new WeakReference<>(button));
+                wrapExistingClickListener(button);
+                button.setOnLongClickListener(view -> {
+                    int mode = trigger();
+                    if (mode == ModuleSettings.FILTER_PANEL_LONG_PRESS) {
+                        if (!open(view)) return false;
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        return true;
+                    }
+                    if (mode == ModuleSettings.FILTER_PANEL_TAP_STRIP && canOfferStrip(activityOf(view.getContext()))) {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        invokeRawClick(view);
+                        return true;
+                    }
+                    return false;
+                });
                 button.setOnTouchListener(new SwipeUp());
             }
         });
+    }
+
+    /** 若相机在 hook 安装前就绑定过 OnClickListener，补充包装并保存原始点击监听器。 */
+    private static void wrapExistingClickListener(View button) {
+        try {
+            Object listenerInfo = XposedHelpers.callMethod(button, "getListenerInfo");
+            if (listenerInfo == null) return;
+            View.OnClickListener existing = (View.OnClickListener) XposedHelpers.getObjectField(listenerInfo, "mOnClickListener");
+            if (existing != null && !(existing instanceof MenuTapWrapper)) {
+                rawClickListeners.put(button, existing);
+                XposedHelpers.setObjectField(listenerInfo, "mOnClickListener", new MenuTapWrapper(existing));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** How the strip is opened (ModuleSettings.FILTER_PANEL_TRIGGER). */
@@ -179,20 +249,21 @@ public final class LegacyFilterPanel {
         private float downX, downY;
         private boolean opened;
 
-        @Override public boolean onTouch(View button, android.view.MotionEvent event) {
+        @Override public boolean onTouch(View button, MotionEvent event) {
             switch (event.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_DOWN:
                     downX = event.getRawX();
                     downY = event.getRawY();
                     opened = false;
                     return false;
-                case android.view.MotionEvent.ACTION_MOVE:
+                case MotionEvent.ACTION_MOVE:
                     if (opened) return true;
                     if (towardTop(button, event.getRawX() - downX, event.getRawY() - downY) < SWIPE_UP_DP * button.getResources().getDisplayMetrics().density) return false;
                     if (trigger() != ModuleSettings.FILTER_PANEL_SWIPE_UP || !open(button)) return false;
                     opened = true;
-                    android.view.MotionEvent cancel = android.view.MotionEvent.obtain(event);
-                    cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                    button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
                     button.onTouchEvent(cancel);
                     cancel.recycle();
                     return true;
@@ -213,9 +284,25 @@ public final class LegacyFilterPanel {
         }
     }
 
+    private static boolean canOfferStrip(Activity activity) {
+        if (activity == null || trigger() == ModuleSettings.FILTER_PANEL_NONE) return false;
+        Object presenter = of(presenters, activity);
+        if (presenter == null) return false;
+        try {
+            Symbols symbols = Symbols.get();
+            boolean master = MASTER.equals(symbols.get("FeaturePresenter.modeName", presenter));
+            if (master ? of(effectPanels, activity) == null : of(beautyUis, activity) == null) return false;
+            if (!master && !Boolean.TRUE.equals(symbols.call("FilterPresenter.palette", presenter))) return false;
+            return Boolean.TRUE.equals(symbols.call("FilterPresenter.styleMode", presenter));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean open(View button) {
         try {
             Activity activity = activityOf(button.getContext());
+            if (activity != null) rightButtons.put(activity, new WeakReference<>(button));
             Object presenter = of(presenters, activity);
             Object beautyUi = of(beautyUis, activity);
             Object effectPanel = of(effectPanels, activity);
@@ -225,16 +312,16 @@ public final class LegacyFilterPanel {
             // The beauty menu object of an earlier mode may outlive that mode: the path follows the mode.
             if (master) beautyUi = null;
             if (master ? effectPanel == null : beautyUi == null) {
-                Log.i(TAG, "long press ignored: " + (master ? "effect panel" : "beauty menu") + " unknown");
+                Log.i(TAG, "strip ignored: " + (master ? "effect panel" : "beauty menu") + " unknown");
                 return false;
             }
             if (!master && !Boolean.TRUE.equals(symbols.call("FilterPresenter.palette", presenter))) return false;
             if (!Boolean.TRUE.equals(symbols.call("FilterPresenter.styleMode", presenter))) return false;
             if (!show(symbols, activity, presenter, beautyUi, effectPanel, master)) return false;
-            button.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            button.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             return true;
         } catch (Throwable error) {
-            Log.e(TAG, "long press failed", error);
+            Log.e(TAG, "open strip failed", error);
             return false;
         }
     }
@@ -242,6 +329,7 @@ public final class LegacyFilterPanel {
     private static boolean show(Symbols symbols, Activity activity, Object presenter, Object beautyUi, Object effectPanel, boolean master) throws Throwable {
         if (open == null) savedPaletteList = (Boolean) symbols.get("FilterPresenter.paletteList", presenter);
         open = presenter;
+        openActivity = new WeakReference<>(activity);
         openMaster = master;
         symbols.set("FilterPresenter.paletteList", presenter, Boolean.TRUE);
         shown = false;
@@ -265,16 +353,172 @@ public final class LegacyFilterPanel {
             opening = false;
         }
         if (!shown) {
-            close(menuOf(symbols, presenter));
+            close(menuOf(symbols, presenter), true);
             Log.i(TAG, "strip not opened, the filter entry refused");
             return false;
         }
+        int page = currentPage(symbols, presenter);
+        Object menu = menuOf(symbols, presenter);
+        View container = (View) Reflection.findFieldByType(menu, CONTAINER);
+        if (container != null) {
+            FilterStripOverlay.suppressEffectHint(container);
+            FilterStripOverlay.CategoryMap map = currentCategories != null
+                ? currentCategories
+                : (master ? lastMasterCategories : lastNormalCategories);
+            FilterStripOverlay.showStripBar(activity, container, map, page, master,
+                new FilterStripOverlay.StripCallbacks() {
+                    @Override public void onJumpToPage(int targetPage) {
+                        jumpToPage(targetPage);
+                    }
+
+                    @Override public void onOpenTuning() {
+                        switchStripToTuning(activity);
+                    }
+                });
+        }
         Log.i(TAG, "strip opened (" + (master ? "master presets" : "palette filters") + ", "
-            + symbols.call("FilterPresenter.styleCount", presenter) + " pages, current " + currentPage(symbols, presenter) + ")");
+            + symbols.call("FilterPresenter.styleCount", presenter) + " pages, current " + page + ")");
         return true;
     }
 
-    /** Inside showMenu for the long press, neither the palette nor the master cards take the menu. */
+    /** 绕过按钮点击屏蔽与拦截，直接回调相机原厂绑定在入口按钮上的点击监听器。 */
+    private static void invokeRawClick(View button) {
+        if (button == null) return;
+        View.OnClickListener raw = rawClickListeners.get(button);
+        bypassTapToStrip = true;
+        try {
+            if (raw != null) {
+                raw.onClick(button);
+            } else {
+                button.performClick();
+            }
+        } finally {
+            bypassTapToStrip = false;
+        }
+    }
+
+    /** 从实时滤镜条无缝切换到当前滤镜的原厂调色盘或大师调参页。 */
+    private static void switchStripToTuning(Activity activity) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastTransitionMs < TRANSITION_DEBOUNCE_MS) return;
+        lastTransitionMs = now;
+        final Object presenter = open;
+        final boolean wasMaster = openMaster;
+        final View button = buttonOf(activity);
+        if (presenter == null) return;
+        try {
+            if (pendingPage >= 0) {
+                int page = pendingPage;
+                pendingPage = -1;
+                selectPage(Symbols.get(), presenter, page);
+            }
+            Symbols symbols = Symbols.get();
+            Object menu = menuOf(symbols, presenter);
+            FilterStripOverlay.hideStripBar(activity);
+            symbols.call("FilterMenu.hideAnimated", menu, Boolean.FALSE);
+            close(menu, false);
+            if (!wasMaster) {
+                // 美颜底座本身已展开（控件已隐藏），直接由 FilterPresenter.showMenu(true) 切入调色盘视图
+                main.post(() -> {
+                    try {
+                        Symbols.get().call("FilterPresenter.showMenu", presenter, Boolean.TRUE);
+                    } catch (Throwable error) {
+                        Log.e(TAG, "open palette from strip failed", error);
+                    }
+                });
+            } else if (button != null) {
+                // 大师模式无美颜底座，已还原大师控制条与折叠态，下一帧直接触发原厂大师效果入口
+                main.postDelayed(() -> invokeRawClick(button), 70L);
+            }
+        } catch (Throwable error) {
+            Log.e(TAG, "switchStripToTuning failed", error);
+        }
+    }
+
+    /** 分组胶囊平滑锚点跳页，不重建底层列表，也不触发中间经过滤镜的切换。 */
+    private static void jumpToPage(int logicalPage) {
+        Object presenter = open;
+        if (presenter == null) return;
+        try {
+            Symbols symbols = Symbols.get();
+            int total = (Integer) symbols.call("FilterPresenter.styleCount", presenter);
+            if (total <= 0) return;
+            int clamped = Math.max(0, Math.min(total - 1, logicalPage));
+            int stripIdx = currentReversed ? (total - 1 - clamped) : clamped;
+            Object strip = symbols.get("FilterMenu.strip", menuOf(symbols, presenter));
+            float targetPos = (Float) symbols.call("FilterStrip.positionOf", strip, stripIdx);
+            pendingPage = -1;
+            symbols.call("FilterStrip.selectIndex", strip, stripIdx, Boolean.FALSE);
+
+            ClassLoader cl = strip.getClass().getClassLoader();
+            Class<?> listenerIfc = XposedHelpers.findClass(SCROLL_ANIM_LISTENER, cl);
+            Object proxy = Proxy.newProxyInstance(cl, new Class<?>[]{listenerIfc}, new InvocationHandler() {
+                @Override public Object invoke(Object o, Method method, Object[] args) {
+                    if ("onAnimationEnd".equals(method.getName())) {
+                        ((View) strip).post(() -> {
+                            try {
+                                symbols.call("FilterStrip.cancelScroll", strip, Boolean.TRUE);
+                            } catch (Throwable ignored) {
+                            }
+                        });
+                    }
+                    return null;
+                }
+            });
+            Interpolator interp = new DecelerateInterpolator(2.0f);
+            symbols.call("FilterStrip.animateTo", strip, targetPos, 20, interp, proxy);
+            FilterStripOverlay.highlightPage(openActivity.get(), clamped);
+        } catch (Throwable error) {
+            Log.e(TAG, "jumpToPage failed", error);
+        }
+    }
+
+    /** 在实时滤镜条中再次点击已选中的居中缩略图时，直接进入调色盘或大师调参页。 */
+    private static void hookCenterTap(final Symbols symbols) {
+        XposedBridge.hookMethod(symbols.method("FilterStrip.clickToScroll"), new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                Object presenter = open;
+                if (presenter == null || opening || !Settings.get(ModuleSettings.FILTER_STRIP_TAP_CENTER_TUNE)) return;
+                try {
+                    View strip = (View) param.thisObject;
+                    MotionEvent ev = (MotionEvent) param.args[0];
+                    float currPos = (Float) XposedHelpers.callMethod(strip, "getCurrPosition");
+                    float centerX = strip.getWidth() / 2.0f;
+                    float tapPos = currPos - (centerX - ev.getX());
+                    int tappedIdx = (Integer) symbols.call("FilterStrip.indexAt", strip, tapPos);
+                    float itemPos = (Float) symbols.call("FilterStrip.positionOf", strip, tappedIdx);
+                    float elemW = (Float) XposedHelpers.callMethod(strip, "getElementWidth");
+                    float halfW = elemW / 2.0f;
+                    if (Math.abs(ev.getX() - centerX) > halfW || ev.getY() > elemW * 1.15f) return;
+                    if (Math.abs(tapPos - itemPos) > halfW || Math.abs(currPos - itemPos) > halfW * 0.45f) return;
+                    int logicalTapped = currentReversed && currentTotal > 0 ? (currentTotal - 1 - tappedIdx) : tappedIdx;
+                    if (logicalTapped != currentPage(symbols, presenter)) return;
+                    param.setResult(null);
+                    strip.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    switchStripToTuning(activityOf(strip.getContext()));
+                } catch (Throwable error) {
+                    Log.e(TAG, "center tap tune failed", error);
+                }
+            }
+        });
+    }
+
+    /** 打开实时滤镜条期间抑制原厂「风格」文字提示，仅保留透明占位高度给快跳栏。 */
+    private static void hookEffectHint(final Symbols symbols) {
+        XposedBridge.hookMethod(symbols.method("FilterMenu.showEffectHint"), new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (open == null) return;
+                param.setResult(null);
+                try {
+                    View container = (View) Reflection.findFieldByType(param.thisObject, CONTAINER);
+                    if (container != null) FilterStripOverlay.suppressEffectHint(container);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** Inside showMenu for the strip, neither the palette nor the master cards take the menu. */
     private static void hookStripOnly(Symbols symbols, ClassLoader classLoader) {
         XposedBridge.hookMethod(symbols.method("FilterPresenter.showMenu"), new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -299,18 +543,46 @@ public final class LegacyFilterPanel {
         });
     }
 
-    /** What the master strip hid, so that only the controls visible before come back. */
+    /** 大师模式隐藏的通用控件与 CaptureParamView 参数条子视图集合，收起滤镜条时原样恢复。 */
     private static final class HiddenControls {
         final WeakReference<Object> control;
         final boolean mainShutter, thumbnail, switchCamera, sideShutter, sideShutterEnabled;
+        final List<View> hiddenMasterViews = new ArrayList<>();
 
-        HiddenControls(Object control, Activity activity, View side) {
+        HiddenControls(Object control, Activity activity, View side, Object captureParamView) {
             this.control = new WeakReference<>(control);
             mainShutter = visible(activity, "shutter_button");
             thumbnail = visible(activity, "thumbnail");
             switchCamera = visible(activity, "switch_camera_button");
             sideShutter = side != null && side.getVisibility() == View.VISIBLE;
             sideShutterEnabled = side == null || side.isEnabled();
+            collectAndHideMasterViews(captureParamView);
+        }
+
+        private void collectAndHideMasterViews(Object captureParamView) {
+            if (captureParamView == null) return;
+            Set<View> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Field field : captureParamView.getClass().getDeclaredFields()) {
+                if (!View.class.isAssignableFrom(field.getType())) continue;
+                try {
+                    field.setAccessible(true);
+                    View v = (View) field.get(captureParamView);
+                    if (v != null && v.isAttachedToWindow() && v.getVisibility() == View.VISIBLE && seen.add(v)) {
+                        hiddenMasterViews.add(v);
+                        v.animate().cancel();
+                        v.setVisibility(View.INVISIBLE);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (captureParamView instanceof View) {
+                View self = (View) captureParamView;
+                if (self.isAttachedToWindow() && self.getVisibility() == View.VISIBLE && seen.add(self)) {
+                    hiddenMasterViews.add(self);
+                    self.animate().cancel();
+                    self.setVisibility(View.INVISIBLE);
+                }
+            }
         }
 
         private static boolean visible(Activity activity, String name) {
@@ -320,38 +592,44 @@ public final class LegacyFilterPanel {
         }
     }
 
-    /** The controls below the preview hidden as the beauty menu hides them (CameraControlUI.Wg(true)). */
     private static void hideControls(Symbols symbols, Activity activity) throws Throwable {
         Object control = of(controlUis, activity);
         if (control == null) {
             Log.i(TAG, "control UI unknown, controls stay");
             return;
         }
-        hiddenControls = new HiddenControls(control, activity, (View) symbols.get("ControlUi.sideShutterView", control));
+        Object captureParamView = of(captureParamViews, activity);
+        hiddenControls = new HiddenControls(control, activity, (View) symbols.get("ControlUi.sideShutterView", control), captureParamView);
         symbols.call("ControlUi.hideControls", control, Boolean.TRUE);
     }
 
-    private static void restoreControls(Symbols symbols) throws Throwable {
+    private static void restoreControls(Symbols symbols, boolean animate) throws Throwable {
         HiddenControls hidden = hiddenControls;
         hiddenControls = null;
-        Object control = hidden == null ? null : hidden.control.get();
+        if (hidden == null) return;
+        for (View v : hidden.hiddenMasterViews) {
+            if (!v.isAttachedToWindow()) continue;
+            v.animate().cancel();
+            if (animate) {
+                v.setAlpha(0f);
+                v.setVisibility(View.VISIBLE);
+                v.animate().alpha(1f).setDuration(CONTROLS_ANIMATION).start();
+            } else {
+                v.setAlpha(1f);
+                v.setVisibility(View.VISIBLE);
+            }
+        }
+        Object control = hidden.control.get();
         if (control == null) return;
-        if (hidden.mainShutter) symbols.call("ControlUi.mainShutter", control, View.VISIBLE, CONTROLS_ANIMATION);
-        if (hidden.thumbnail) symbols.call("ControlUi.thumbnail", control, View.VISIBLE, CONTROLS_ANIMATION);
-        if (hidden.switchCamera) symbols.call("ControlUi.switchCamera", control, View.VISIBLE, CONTROLS_ANIMATION);
+        int anim = animate ? CONTROLS_ANIMATION : 0;
+        if (hidden.mainShutter) symbols.call("ControlUi.mainShutter", control, View.VISIBLE, anim);
+        if (hidden.thumbnail) symbols.call("ControlUi.thumbnail", control, View.VISIBLE, anim);
+        if (hidden.switchCamera) symbols.call("ControlUi.switchCamera", control, View.VISIBLE, anim);
         if (hidden.sideShutter) symbols.call("ControlUi.sideShutter", control, View.VISIBLE);
         symbols.call("ControlUi.sideShutterEnabled", control, hidden.sideShutterEnabled);
     }
 
-    /**
-     * The strip's items are drawn from the preview stream. In master mode that stream is the HDR
-     * frame before the master look, so the items came out grey and every one took the menu SDK's
-     * HDR path (MeisheFilterSdk.isHdrTexture) each frame. As the camera does for XPAN
-     * (FilterPresenter's ImageCallback), the strip model asks for the basic tone conversion
-     * (FilterMenuCanvas2D: the mode's basic tone LUT into a 2D texture) before the items are drawn.
-     * GLModelParam is made only by the strip builds (FilterHelper.setImageResource*), before
-     * imageReady hands it to the GL thread.
-     */
+    /** The strip's items are drawn from the preview stream; ask for basic tone conversion in master mode. */
     private static void hookStripTone(ClassLoader classLoader) {
         XposedBridge.hookAllConstructors(XposedHelpers.findClass("com.oplus.camera.filter.GLModelParam", classLoader), new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -360,20 +638,9 @@ public final class LegacyFilterPanel {
         });
     }
 
-    /** Items drawn on each side of the centre item while the long-press strip is open. */
+    /** Items drawn on each side of the centre item while the strip is open. */
     private static final int DRAWN_AROUND_CENTRE = 4;
 
-    /**
-     * The menu SDK draws every strip item on every preview frame; with the long-press strip's 52
-     * pages that cost the preview a third of its frames in master mode. The renderer can draw just
-     * an index range (MeisheRender.drawFiltersFrame start / end; -1, -1 draws all) and the SDK
-     * fills it from its own window (MeisheFilterSdk.mFilterItemDrawCount), but that window finds
-     * the centre item along rect.top while this strip lays its items out along x with one top, so
-     * it would stay at the first items. While the long-press strip is open the range is the items
-     * around the one at the strip's scroll position (FilterStrip.indexAt of the position passed to
-     * the SDK's draw). The list itself stays whole: the renderer keys its per-item caches and the
-     * corner radius on it, and redraws everything whenever its content changes.
-     */
     private static void hookDrawWindow(final Symbols symbols, ClassLoader classLoader) {
         final int[] window = new int[2];
         final ThreadLocal<int[]> pending = new ThreadLocal<>();
@@ -399,9 +666,8 @@ public final class LegacyFilterPanel {
                     pending.remove();
                 }
             });
-        for (java.lang.reflect.Method method : XposedHelpers.findClass("com.meicam.effect.oppo.MeisheRender", classLoader).getDeclaredMethods()) {
+        for (Method method : XposedHelpers.findClass("com.meicam.effect.oppo.MeisheRender", classLoader).getDeclaredMethods()) {
             Class<?>[] types = method.getParameterTypes();
-            // drawFiltersFrame(items, in, out, width, height, padding, start, end, is2d); the 8-argument one calls it
             if (!"drawFiltersFrame".equals(method.getName()) || types.length != 9) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -414,10 +680,7 @@ public final class LegacyFilterPanel {
         }
     }
 
-    /**
-     * While the master strip is open its effect panel counts as expanded, so a tap on the preview
-     * revokes it (TouchEventManager d8); the revoke hides the strip as a tap above the menu does.
-     */
+    /** While the master strip is open its effect panel counts as expanded, so a tap on the preview revokes it. */
     private static void hookPreviewTap(final Symbols symbols) {
         Class<?> base = symbols.cls("EffectPanelBase");
         XposedHelpers.findAndHookMethod(base, "isExpanded", new XC_MethodHook() {
@@ -442,7 +705,7 @@ public final class LegacyFilterPanel {
         return symbols.call("FilterMenuHolder.menu", symbols.get("FilterPresenter.menus", presenter));
     }
 
-    /** Ends with the strip's container fading out (every hide: the presenter's, a tap on the preview, ...). */
+    /** Ends with the strip's container fading out. */
     private static void hookHide(Symbols symbols, ClassLoader classLoader) {
         XposedHelpers.findAndHookMethod(CONTAINER, classLoader, "setVisibilityState", XposedHelpers.findClass(CONTAINER + "$VisibilityState", classLoader), new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -452,7 +715,7 @@ public final class LegacyFilterPanel {
                 if (!"FADING_OUT".equals(state) && !"HIDDEN".equals(state)) return;
                 try {
                     Object menu = menuOf(Symbols.get(), presenter);
-                    if (Reflection.findFieldByType(menu, CONTAINER) == param.thisObject) close(menu);
+                    if (Reflection.findFieldByType(menu, CONTAINER) == param.thisObject) close(menu, true);
                 } catch (Throwable error) {
                     Log.e(TAG, "strip close check failed", error);
                 }
@@ -460,12 +723,12 @@ public final class LegacyFilterPanel {
         });
         XposedBridge.hookMethod(symbols.method("FilterMenu.show"), new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!opening) close(param.thisObject);
+                if (!opening) close(param.thisObject, true);
             }
         });
     }
 
-    private static void close(Object menu) {
+    private static void close(Object menu, boolean animateControls) {
         Object presenter = open;
         if (presenter == null) return;
         try {
@@ -474,14 +737,20 @@ public final class LegacyFilterPanel {
         } catch (Throwable error) {
             Log.e(TAG, "strip close failed", error);
         }
+        Activity activity = openActivity.get();
+        FilterStripOverlay.hideStripBar(activity);
         open = null;
+        openActivity = new WeakReference<>(null);
+        currentCategories = null;
+        currentTotal = 0;
+        currentReversed = false;
         pendingPage = -1;
         Object panel = expandedPanel.get();
         expandedPanel = new WeakReference<>(null);
         if (panel != null) {
             try {
-                restoreControls(Symbols.get());
-                Symbols.get().call("EffectPanelUi.collapse", panel, FILTER_MENU, Boolean.TRUE, Boolean.TRUE);
+                restoreControls(Symbols.get(), animateControls);
+                Symbols.get().call("EffectPanelUi.collapse", panel, FILTER_MENU, Boolean.valueOf(animateControls), Boolean.valueOf(animateControls));
             } catch (Throwable error) {
                 Log.e(TAG, "effect panel collapse failed", error);
             }
@@ -489,10 +758,7 @@ public final class LegacyFilterPanel {
         Log.i(TAG, "strip closed");
     }
 
-    /**
-     * The strip's renderer redraws its name texture only when the current item changes
-     * (FilterNameMarquee.updateMarqueeParams), so names of the list it showed before would stay.
-     */
+    /** The strip's renderer redraws its name texture only when the current item changes. */
     private static void forgetNames(Symbols symbols, Object presenter) throws Throwable {
         Object strip = symbols.get("FilterMenu.strip", menuOf(symbols, presenter));
         Object renderer = Reflection.findFieldByType(strip, "com.oplus.camera.filter.GLProducerRender2DHorizontal");
@@ -500,7 +766,7 @@ public final class LegacyFilterPanel {
         if (marquee != null) XposedHelpers.setIntField(marquee, "mCurFilterIndex", -1);
     }
 
-    /** The strip items: one per page. */
+    /** The strip items: one per page, plus logical category metadata for quick-jump bar. */
     private static void hookItems(final Symbols symbols, ClassLoader classLoader) {
         XposedBridge.hookAllMethods(XposedHelpers.findClass("com.oplus.camera.filter.FilterHelper", classLoader), "setImageResourceHorizontal", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -515,16 +781,31 @@ public final class LegacyFilterPanel {
                     if (listArg < 0 || !(param.args[2] instanceof Integer)) return;
                     List<?> items = (List<?>) param.args[listArg];
                     ArrayList<Object> pages;
+                    int customCount = 0;
                     if (openMaster) {
-                        pages = presetItems(symbols, presenter, items, classLoader);
-                        // the stock list arrives reversed where the strip runs right to left
-                        if (Boolean.TRUE.equals(param.args[listArg - 1])) Collections.reverse(pages);
+                        List<Object> presets = MasterPresets.list();
+                        customCount = MasterPresets.customCount(presets);
+                        pages = presetItems(symbols, presenter, items, presets, classLoader);
                     } else {
                         pages = new ArrayList<>(items);
                     }
                     cardNames(pages, openMaster ? FilterScope.MASTER : FilterScope.NORMAL, (android.content.res.Resources) param.args[0], classLoader);
+                    currentCategories = FilterStripOverlay.buildCategories(pages, openMaster, customCount);
+                    if (openMaster) lastMasterCategories = currentCategories;
+                    else lastNormalCategories = currentCategories;
+                    currentTotal = pages.size();
+                    boolean reversed = listArg > 0 && Boolean.TRUE.equals(param.args[listArg - 1]);
+                    currentReversed = reversed;
+                    if (openMaster && reversed) Collections.reverse(pages);
                     param.args[listArg] = pages;
-                    param.args[2] = currentPage(symbols, presenter);
+                    int page = currentPage(symbols, presenter);
+                    param.args[2] = page;
+                    final FilterStripOverlay.CategoryMap refreshed = currentCategories;
+                    main.post(() -> {
+                        if (open == presenter) {
+                            FilterStripOverlay.updateCategories(openActivity.get(), refreshed, page);
+                        }
+                    });
                 } catch (Throwable error) {
                     Log.e(TAG, "strip items failed", error);
                 }
@@ -533,9 +814,8 @@ public final class LegacyFilterPanel {
     }
 
     /** One item per preset page: custom presets by preset name, built-in ones as the filter's strip item. */
-    private static ArrayList<Object> presetItems(Symbols symbols, Object presenter, List<?> filterItems, ClassLoader classLoader) throws Throwable {
+    private static ArrayList<Object> presetItems(Symbols symbols, Object presenter, List<?> filterItems, List<Object> presets, ClassLoader classLoader) throws Throwable {
         ownItems.clear();
-        List<Object> presets = MasterPresets.list();
         int custom = MasterPresets.customCount(presets);
         int total = (Integer) symbols.call("FilterPresenter.styleCount", presenter);
         Map<String, Object> byType = new HashMap<>();
@@ -557,10 +837,7 @@ public final class LegacyFilterPanel {
         return pages;
     }
 
-    /**
-     * The names the cards show: a catalog filter's title, 标准 (effect_style_standard) for 无
-     * (camera_filter_none). Renamed items are copies; custom preset names are kept.
-     */
+    /** The names the cards show: a catalog filter's title, 标准 for 无. */
     private static void cardNames(List<Object> items, FilterScope scope, android.content.res.Resources resources, ClassLoader classLoader) throws Throwable {
         int none = resources.getIdentifier("camera_filter_none", "string", CAMERA);
         int standard = resources.getIdentifier("effect_style_standard", "string", CAMERA);
@@ -603,8 +880,10 @@ public final class LegacyFilterPanel {
                 final Object presenter = open;
                 if (presenter == null) return;
                 param.setResult(null);
+                final int incoming = (Integer) param.args[0];
+                FilterStripOverlay.highlightPage(openActivity.get(), incoming);
                 boolean posted = pendingPage >= 0;
-                pendingPage = (Integer) param.args[0];
+                pendingPage = incoming;
                 if (posted) return;
                 main.post(() -> {
                     int page = pendingPage;
@@ -649,6 +928,7 @@ public final class LegacyFilterPanel {
         query(symbols, presenter, "onFilterScrolling", Boolean.FALSE);
         XposedHelpers.callMethod(request, "markPresetSwitchReady");
         symbols.call("StylePager.sync", symbols.get("FilterPresenter.pager", presenter), 1, target, total, Boolean.TRUE);
+        FilterStripOverlay.highlightPage(openActivity.get(), target);
     }
 
     private static final Map<String, Object> keys = new HashMap<>();
@@ -669,7 +949,7 @@ public final class LegacyFilterPanel {
         }
     }
 
-    private static Activity activityOf(Context context) {
+    static Activity activityOf(Context context) {
         while (context instanceof ContextWrapper) {
             if (context instanceof Activity) return (Activity) context;
             context = ((ContextWrapper) context).getBaseContext();

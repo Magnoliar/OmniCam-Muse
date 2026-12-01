@@ -37,17 +37,43 @@ private val XPAN_CLEAN = listOf(
     ModuleSettings.XPAN_CLEAN_ANIMATION to "关闭显影动画",
 )
 
+private val FILTER_PANEL_MODES = listOf(
+    ModuleSettings.FILTER_PANEL_TAP_STRIP to "单击直出滤镜条",
+    ModuleSettings.FILTER_PANEL_SWIPE_UP to "上滑",
+    ModuleSettings.FILTER_PANEL_LONG_PRESS to "长按",
+    ModuleSettings.FILTER_PANEL_NONE to "无",
+)
+
 /** 拍摄 tab section: filter strip gesture, physical soft light, and physical Portra 400 emulation. */
 internal fun LazyListScope.softLightItems(store: SettingsStore, cardModifier: Modifier, onOpen: () -> Unit) {
     item(key = "filter_optics") {
         val replaced = LEVELS.filter { store.get(it.first) }.joinToString("，") { "${it.second}挡为${it.third}" }
         var trigger by remember { mutableStateOf(store.getInt(ModuleSettings.FILTER_PANEL_TRIGGER)) }
+        val selectedIndex = FILTER_PANEL_MODES.indexOfFirst { it.first == trigger }.let { if (it >= 0) it else 0 }
         SmallTitle(text = "滤镜与光学模拟")
         Card(modifier = cardModifier) {
-            WindowDropdownPreference(listOf("无", "上滑", "长按"), trigger, "拉起快速切换滤镜面板") {
-                trigger = it
-                store.setInt(ModuleSettings.FILTER_PANEL_TRIGGER, it)
+            WindowDropdownPreference(
+                items = FILTER_PANEL_MODES.map { it.second },
+                selectedIndex = selectedIndex,
+                title = "快速滤镜条触发方式",
+                summary = if (trigger == ModuleSettings.FILTER_PANEL_TAP_STRIP) "单击滤镜入口直接出横条，长按可直达调色盘或大师调参" else null,
+            ) { index ->
+                val mode = FILTER_PANEL_MODES[index].first
+                trigger = mode
+                store.setInt(ModuleSettings.FILTER_PANEL_TRIGGER, mode)
             }
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.FILTER_STRIP_CATEGORIES,
+                title = "滤镜条分组快跳栏",
+                summary = "在实时滤镜条上方显示分类快捷跳转胶囊",
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.FILTER_STRIP_TAP_CENTER_TUNE,
+                title = "再点居中缩略图进调参",
+                summary = "在实时滤镜条中再次点击当前滤镜直达调色盘或大师调参",
+            )
             BasicComponent(
                 title = "大师物理柔光",
                 summary = replaced.ifEmpty { "未启用" },
