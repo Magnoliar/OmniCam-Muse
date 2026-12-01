@@ -1,6 +1,6 @@
 id=ricoh_pop_x9u
-name=OmniCam Muse
-version=Muse 4.4.4
-versionCode=444
-author=local-port
-description=RICOH GR, POP, X10 and master filter features for PMA110 (full) and PMX110 Find X10 Pro Max (stage 2: full port), with a settings app.
+name=OmniCam Muse (X10PM)
+version=Muse 4.5.0-x10pm
+versionCode=450
+author=Magnoliar (forked from benbaobaoshigemi)
+description=OPPO Find X10 Pro Max (PMX110) 与 Find X9 Ultra (PMA110) 相机增强模块：理光 GR、POP 复古、美食、自研线性光移轴光斑引擎、大师色彩与滤镜。基于 benbaobaoshigemi/OmniCam-Muse 移植增强。

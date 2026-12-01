@@ -1,8 +1,17 @@
-# OmniCam Muse
+# OmniCam Muse（Find X10 Pro Max 移植增强版）
 
-**OPPO Find X9 Ultra（PMA110）的相机增强模块。** 当前版本 Muse 4.4.4，适配相机 7.006.119。
+**OPPO Find X10 Pro Max（PMX110）与 Find X9 Ultra（PMA110）相机增强模块。** 当前版本 `Muse 4.5.0-x10pm`，由 `Magnoliar` 基于上游 [benbaobaoshigemi/OmniCam-Muse](https://github.com/benbaobaoshigemi/OmniCam-Muse) 移植并持续增强，完整适配 PMX110（ColorOS `17.0.1.204`，原厂相机 `7.013.60`）与 PMA110（原版相机 `7.006.119`）。
 
 Muse 深入原厂 HAL、相机框架和成像链路，重构画质、色彩与交互逻辑，并补回被机型策略拆开的模式与调色资产。
+
+## Find X10 Pro Max 专项适配与自研增强
+
+- **25 项独立功能开关**：首页「Find X10 Pro Max 功能开关」页默认全关（即原厂相机），支持按模式与功能逐项启用、一键「应用」热挂载以及一键「还原原厂相机」。
+- **POP 复古相机**：HAL 模式名重定向防崩溃，自研生成 `864×648` 鱼眼环形遮罩 `fisheyelayer.rgba.bin` 并配备 `PopAssetGuard` 缺失兜底保护，0.6x 与 1x 预览、拍照均正常工作。
+- **理光 GR 模式**：升级 `.MS-LUT v3`（HLG 33^3）GR 四款滤镜以匹配 X10PM 高动态拍照管线，保持 GR 帧直通原厂 V2 `MsRenderHardwareBuffer` 渲染链避免成片绿屏，并独立隔离 GR 的 RAW 开关（首次默认 JPG 与 Ultra HDR）。
+- **美食模式**：重定向 `FineFoodMode` HAL 模式与参数并补全美食 HDR 配置列表。
+- **人像 6x**：扩展长焦 6x（140mm）焦段并在长焦半身会话内稳定工作。
+- **自研线性光移轴光学虚化与光斑引擎**：由于 X10PM 缺失原厂 `libCaptureBokeh.so`，模块在 `libjiege_native.so` 内通过 `hook_guard` 校验守卫接管 `tiltSiftLoadLib`，在原生侧实现了 sRGB 线性光还原、点光源高光能量加权金字塔、3 级同心圆环孔径卷积、边缘光学亮环、抗溢色守卫与五次平滑焦内无损透传，并在设置应用「拍摄」页提供「高光光斑增益」「焦外光环亮度」「虚化半径倍率」三项调节。
 
 Muse 由 KernelSU 模块和 LSPosed 设置应用组成：模块通过绑定挂载覆盖 `/odm` 下的相机配置与资源，钩子和原生库在相机、相册进程内工作。停用模块即可完整还原。
 
@@ -121,9 +130,9 @@ $env:OMNICAM_PYTHON = 'python'
 
 | 路径 | 内容 |
 |---|---|
-| `app/` | 设置应用与钩子：Java（`hook/*`）、Kotlin（`ui/*`）、C++（`cpp/*`，大师色彩引擎 `master_*`、柔光 `soft_light*`） |
-| `module/` | KSU 模块：脚本、`payload/` 配置与资源、`system/odm/lib64/` 库 |
-| `tools/` | 资源生成与离线测试：`mastercolor/`（大师色彩）、`softlight/`（柔光权重）、`symbols/`（混淆符号特征）、`offline_tests/` |
+| `app/` | 设置应用与钩子：Java（`hook/*`）、Kotlin（`ui/*`）、C++（`cpp/*`，大师色彩引擎 `master_*`、柔光 `soft_light*`、X10PM 自研移轴光斑引擎 `tiltshift/*`） |
+| `module/` | KSU 模块：脚本、`payload/` 配置与资源、`system/odm/lib64/` 与 `x10pm/` 移植包 |
+| `tools/` | 资源生成与离线测试：`mastercolor/`（大师色彩）、`softlight/`（柔光权重）、`symbols/`（混淆符号特征）、`x10pm/`（PMX110 配置、LUT、KSU 打包与主机端光学 QA）、`offline_tests/` |
 | `tools/refs.py` | 仓库外参考资料的位置（可用 `MUSE_REFS` 修改根目录） |
 | `docs/` | `MODULE.md`：各功能的原理与涉及文件；`DEV_NOTES.md`：设备操作与排查 |
 
@@ -155,6 +164,8 @@ $env:OMNICAM_PYTHON = 'python'
 - XPAN 显影实况：只在边框水印 `hassel_style_xpan_1` 与烧写样式上看过相册播放和编辑器位置；其他边框样式的 `videoDisplayRect` 改写、不加水印时的实况、横拍未验证。
 - XPan 取景净化：大小取景框按遮罩框短边占屏幕短边的比例区分（大约 0.93、小约 0.67，阈值 0.8），只在本机竖屏两种取景框上测过；关闭显影动画后的收起与缩略图刷新未在连拍下验证。
 
-## 许可证与致谢
+## 作者、声明与致谢
 
-本项目以 [GPL-3.0](LICENSE) 发布。Lumix、胶片、Canon、Darktable 等色彩引擎基于 [PhotonCamera](https://github.com/bjzhou/PhotonCamera)，胶片模拟来自 [Spektrafilm](https://github.com/andreavolpato/spektrafilm)。第三方来源及其许可见 [NOTICE.md](NOTICE.md)。
+- **X10PM 移植分支作者**：Magnoliar（`https://github.com/Magnoliar/OmniCam-Muse`）
+- **特别感谢**：衷心感谢原作者 `benbaobaoshigemi` 开发并开源 [OmniCam-Muse](https://github.com/benbaobaoshigemi/OmniCam-Muse)（Find X9 Ultra 原版项目与全部核心架构），没有上游高质量源码与逆向基础就不会有本次 Find X10 Pro Max 移植。
+- **第三方开源致谢**：本项目以 [GPL-3.0](LICENSE) 发布。Lumix、胶片、Canon、Darktable 等色彩引擎基于 [PhotonCamera](https://github.com/bjzhou/PhotonCamera)，胶片模拟来自 [Spektrafilm](https://github.com/andreavolpato/spektrafilm)。完整声明与许可详见 [NOTICE.md](NOTICE.md)。

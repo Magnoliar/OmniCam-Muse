@@ -59,10 +59,12 @@ val BackIcon: ImageVector = ImageVector.Builder(
     }
 }.build()
 
-/** The watermark items of the 杂项 tab: XPAN watermark isolation, and the model disguise card with its preset entry. */
+/** The watermark items of the 杂项 tab: XPAN watermark isolation and model disguise under one section. */
 internal fun LazyListScope.watermarkItems(store: SettingsStore, cardModifier: Modifier, onOpenPresets: () -> Unit) {
-    item(key = "xpan") {
-        SmallTitle(text = "XPAN 水印")
+    item(key = "watermark_disguise") {
+        var spoofWatermark by remember { mutableStateOf(store.get(ModuleSettings.MODEL_SPOOF_WATERMARK)) }
+        val presetName = ModelPresets.nameFor(store.getString(ModuleSettings.MODEL_PRESET_ID), store.getString(ModuleSettings.MODEL_CUSTOM_PRESETS))
+        SmallTitle(text = "水印与机型伪装")
         Card(modifier = cardModifier) {
             SettingSwitch(
                 store = store,
@@ -70,13 +72,6 @@ internal fun LazyListScope.watermarkItems(store: SettingsStore, cardModifier: Mo
                 title = "XPAN 水印隔离",
                 summary = "XPAN 水印只在 XPAN 模式出现，其他模式不受影响",
             )
-        }
-    }
-    item(key = "model") {
-        var spoofWatermark by remember { mutableStateOf(store.get(ModuleSettings.MODEL_SPOOF_WATERMARK)) }
-        val presetName = ModelPresets.nameFor(store.getString(ModuleSettings.MODEL_PRESET_ID), store.getString(ModuleSettings.MODEL_CUSTOM_PRESETS))
-        SmallTitle(text = "机型伪装")
-        Card(modifier = cardModifier) {
             SettingSwitch(
                 store = store,
                 key = ModuleSettings.MODEL_SPOOF_WATERMARK,

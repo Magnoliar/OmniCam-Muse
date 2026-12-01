@@ -84,12 +84,6 @@ internal fun LazyListScope.homeItems(cardModifier: Modifier, onOpenLog: () -> Un
             )
         }
     }
-    item(key = "verification") {
-        SmallTitle(text = "校验")
-        Card(modifier = cardModifier) {
-            BasicComponent(title = "验证完成", summary = "开发模式 · 全部功能可用")
-        }
-    }
     item(key = "info") {
         val moduleVersion = rememberVersionName(LocalContext.current.packageName)
         val cameraVersion = rememberVersionName(CAMERA_PACKAGE)
@@ -99,6 +93,17 @@ internal fun LazyListScope.homeItems(cardModifier: Modifier, onOpenLog: () -> Un
                 InfoRow(icon = CameraIcon, title = "相机版本", content = cameraVersion)
                 InfoRow(icon = PhoneIcon, title = "设备", content = "${Build.MANUFACTURER} ${Build.MODEL}")
             }
+        }
+    }
+    item(key = "credits") {
+        SmallTitle(text = "关于与致谢")
+        Card(modifier = cardModifier) {
+            BasicComponent(title = "X10PM 适配维护", summary = "Magnoliar")
+            BasicComponent(
+                title = "源码致谢",
+                summary = "感谢 benbaobaoshigemi 开源 OmniCam-Muse 原版项目，以及 PhotonCamera（bjzhou）与 Spektrafilm（Andrea Volpato）开源贡献",
+            )
+            BasicComponent(title = "开源协议", summary = "GPL-3.0")
         }
     }
 }

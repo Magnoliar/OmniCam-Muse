@@ -1,7 +1,6 @@
 package local.jiege.ui
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import local.jiege.settings.ModuleSettings
 import local.jiege.settings.X10Switches
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -119,7 +117,6 @@ internal fun X10SwitchScreen(padding: PaddingValues, nestedScroll: NestedScrollC
             revision++
         }
     }
-    var tiltEnabled by remember(revision) { mutableStateOf(store.get(ModuleSettings.X10_TILT)) }
     LazyColumn(
         modifier = Modifier.fillMaxSize().overScrollVertical().nestedScroll(nestedScroll),
         contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
@@ -150,19 +147,18 @@ internal fun X10SwitchScreen(padding: PaddingValues, nestedScroll: NestedScrollC
             Card(modifier = cardModifier) {
                 BasicComponent(
                     title = "说明",
-                    summary = "所有开关默认关闭，全部关闭即原厂相机（不挂载任何文件、不改相机设置）。" +
-                        "“还原原厂相机”会卸下全部挂载、清除写入相机的设置并重启相机，重启手机后也保持原厂，" +
-                        "直到再次点“应用”。KernelSU 模块页的操作按钮效果相同（在原厂与模块之间切换）。" +
-                        "停用 LSPosed 只会停掉 Java 部分，挂载属于 KernelSU 模块，请用“还原原厂相机”。",
+                    summary = "所有开关默认关闭，全部关闭即保持原厂相机。重启或刷机覆盖后开关记忆仍保留；点“还原原厂相机”可一键卸下全部挂载并恢复原厂。",
                 )
             }
         }
         for (group in X10Switches.ALL.map { it.group }.distinct()) {
+            val groupSwitches = X10Switches.ALL.filter { it.group == group }
+            val groupOn = groupSwitches.count { store.get(it.key) }
             item(key = "group_$group") {
-                SmallTitle(text = group)
+                SmallTitle(text = "$group（已开 $groupOn/${groupSwitches.size}）")
                 Card(modifier = cardModifier) {
                     Column {
-                        for (sw in X10Switches.ALL.filter { it.group == group }) {
+                        for (sw in groupSwitches) {
                             var checked by remember(revision) { mutableStateOf(store.get(sw.key)) }
                             val lines = listOfNotNull(sw.summary, if (sw.root) "需应用" else "相机重启后生效", sw.warning)
                             SwitchPreference(
@@ -172,46 +168,10 @@ internal fun X10SwitchScreen(padding: PaddingValues, nestedScroll: NestedScrollC
                                 onCheckedChange = {
                                     checked = it
                                     store.set(sw.key, it)
-                                    if (sw.key == ModuleSettings.X10_TILT) tiltEnabled = it
                                     if (sw.root) pending = true
                                     // The KSU scripts read the file at boot, so it is kept current on every change.
                                     scope.launch(Dispatchers.IO) { X10Root.writeConf(store) }
                                 },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        item(key = "tilt_tuning") {
-            AnimatedVisibility(visible = tiltEnabled) {
-                Column {
-                    SmallTitle(text = "移轴光学虚化调参")
-                    Card(modifier = cardModifier) {
-                        Column {
-                            SettingPercent(
-                                store = store,
-                                key = ModuleSettings.TILT_BOKEH_BOOST,
-                                title = "高光光斑增益",
-                                summary = "提高焦外高光点光源的线性光能量权重，重启相机后生效",
-                                min = 0,
-                                max = 300,
-                            )
-                            SettingPercent(
-                                store = store,
-                                key = ModuleSettings.TILT_RIM_STRENGTH,
-                                title = "焦外光环亮度",
-                                summary = "模拟球差镜头弥散圆边缘亮环，重启相机后生效",
-                                min = 0,
-                                max = 100,
-                            )
-                            SettingPercent(
-                                store = store,
-                                key = ModuleSettings.TILT_BLUR_SCALE,
-                                title = "虚化半径倍率",
-                                summary = "控制最大弥散圆半径缩放，重启相机后生效",
-                                min = 30,
-                                max = 200,
                             )
                         }
                     }

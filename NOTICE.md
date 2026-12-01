@@ -1,6 +1,17 @@
-# 第三方来源
+# 作者、致谢与第三方来源
 
-OmniCam Muse 以 GPL-3.0 发布（[LICENSE](LICENSE)）。下列部分来自第三方项目，保留各自的许可。
+OmniCam Muse 以 GPL-3.0 发布（[LICENSE](LICENSE)）。
+
+## X10 Pro Max 移植与增强分支
+
+- 维护作者：Magnoliar
+- 新增工作：OPPO Find X10 Pro Max（PMX110）全开关架构适配与 KSU 挂载、POP 鱼眼环形遮罩与 HAL 路由修复、理光 GR v3 HLG 滤镜重构与 V2 硬件缓冲拍照打通、美食模式 HAL 修复，以及自研线性光光学移轴虚化与高光光斑引擎。
+
+## 上游原版项目
+
+- 来源：https://github.com/benbaobaoshigemi/OmniCam-Muse
+- 许可：GPL-3.0
+- 衷心感谢 benbaobaoshigemi 创作并开源 OmniCam Muse（Find X9 Ultra 原版实现），本分支全部基础框架、大师色彩内核、滤镜系统、水印引擎与反向工程成果均源于上游源码贡献。
 
 ## PhotonCamera（bjzhou 分支）
 

@@ -27,12 +27,24 @@ import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
-/** 杂项 tab section: the quick launch key opens a chosen mode. */
-internal fun LazyListScope.keyLaunchItems(store: SettingsStore, cardModifier: Modifier, onOpenModes: () -> Unit) {
-    item(key = "keylaunch") {
+/** 杂项 tab section: per-mode flash/live state memory and quick launch key mode. */
+internal fun LazyListScope.habitItems(store: SettingsStore, cardModifier: Modifier, onOpenModes: () -> Unit) {
+    item(key = "habits") {
         var on by remember { mutableStateOf(store.get(ModuleSettings.KEY_LAUNCH_MODE_ON)) }
-        SmallTitle(text = "快启键")
+        SmallTitle(text = "拍摄习惯")
         Card(modifier = cardModifier) {
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.FLASH_PER_MODE,
+                title = "闪光灯按模式独立",
+                summary = "每个模式记住自己的闪光灯设置",
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.LIVE_PHOTO_PER_MODE,
+                title = "实况按模式独立",
+                summary = "每个模式记住自己的实况开关",
+            )
             SettingSwitch(
                 store = store,
                 key = ModuleSettings.KEY_LAUNCH_MODE_ON,

@@ -213,19 +213,8 @@ private fun SettingsScreen(store: SettingsStore) {
     }
 }
 
-/** The 拍摄 tab: settings grouped by camera mode. */
+/** The 拍摄 tab: photo quality, mode extensions, optical simulation, and video / XPAN. */
 private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifier, onOpenSoftLight: () -> Unit, onOpenXpanClean: () -> Unit) {
-    item(key = "filter_panel") {
-        // Index = ModuleSettings.FILTER_PANEL_NONE / _SWIPE_UP / _LONG_PRESS.
-        var trigger by remember { mutableStateOf(store.getInt(ModuleSettings.FILTER_PANEL_TRIGGER)) }
-        SmallTitle(text = "滤镜")
-        Card(modifier = cardModifier) {
-            WindowDropdownPreference(listOf("无", "上滑", "长按"), trigger, "拉起快速切换滤镜面板") {
-                trigger = it
-                store.setInt(ModuleSettings.FILTER_PANEL_TRIGGER, it)
-            }
-        }
-    }
     item(key = "photo") {
         PhotoSection(store, cardModifier)
     }
@@ -250,7 +239,7 @@ private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifie
         }
     }
     item(key = "pop") {
-        SmallTitle(text = "POP")
+        SmallTitle(text = "POP 复古")
         Card(modifier = cardModifier) {
             SettingSwitch(
                 store = store,
@@ -266,21 +255,46 @@ private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifie
             )
         }
     }
-    item(key = "video") {
-        SmallTitle(text = "视频")
-        Card(modifier = cardModifier) {
-            SettingSwitch(
-                store = store,
-                key = ModuleSettings.VIDEO_FILTER_HIGH_SPEC,
-                title = "4K / 60fps 视频滤镜",
-                summary = "普通视频在 4K、60fps 下保留滤镜，不回退到 1080p30",
-            )
+    if (DeviceProfile.isX10pm()) {
+        item(key = "tilt_shift") {
+            val tiltOn = store.get(ModuleSettings.X10_TILT)
+            SmallTitle(text = "移轴光学虚化")
+            Card(modifier = cardModifier) {
+                SettingPercent(
+                    store = store,
+                    key = ModuleSettings.TILT_BOKEH_BOOST,
+                    title = "高光光斑增益",
+                    summary = if (tiltOn) "提高焦外点光源的线性光能量权重，重启相机后生效" else "需在“功能开关”开启移轴模式",
+                    enabled = tiltOn,
+                    min = 0,
+                    max = 300,
+                )
+                SettingPercent(
+                    store = store,
+                    key = ModuleSettings.TILT_RIM_STRENGTH,
+                    title = "焦外光环亮度",
+                    summary = "模拟球差镜头弥散圆边缘亮环，重启相机后生效",
+                    enabled = tiltOn,
+                    min = 0,
+                    max = 100,
+                )
+                SettingPercent(
+                    store = store,
+                    key = ModuleSettings.TILT_BLUR_SCALE,
+                    title = "虚化半径倍率",
+                    summary = "控制最大弥散圆半径缩放，重启相机后生效",
+                    enabled = tiltOn,
+                    min = 30,
+                    max = 200,
+                )
+            }
         }
     }
-    softLightItems(store, cardModifier, onOpenSoftLight, onOpenXpanClean)
+    softLightItems(store, cardModifier, onOpenSoftLight)
+    xpanAndVideoItems(store, cardModifier, onOpenXpanClean)
 }
 
-/** The 杂项 tab: shutter sound, per-mode memory, quick launch key and the watermark items. */
+/** The 杂项 tab: shutter sound, mode habits, and watermark / model disguise. */
 private fun LazyListScope.miscItems(store: SettingsStore, cardModifier: Modifier, onOpenPresets: () -> Unit, onOpenKeyModes: () -> Unit) {
     item(key = "shutter") {
         var always by remember { mutableStateOf(store.get(ModuleSettings.SHUTTER_ALWAYS)) }
@@ -311,23 +325,6 @@ private fun LazyListScope.miscItems(store: SettingsStore, cardModifier: Modifier
             }
         }
     }
-    item(key = "modestate") {
-        SmallTitle(text = "按模式记忆")
-        Card(modifier = cardModifier) {
-            SettingSwitch(
-                store = store,
-                key = ModuleSettings.FLASH_PER_MODE,
-                title = "闪光灯按模式独立",
-                summary = "每个模式记住自己的闪光灯设置",
-            )
-            SettingSwitch(
-                store = store,
-                key = ModuleSettings.LIVE_PHOTO_PER_MODE,
-                title = "实况按模式独立",
-                summary = "每个模式记住自己的实况开关",
-            )
-        }
-    }
-    keyLaunchItems(store, cardModifier, onOpenKeyModes)
+    habitItems(store, cardModifier, onOpenKeyModes)
     watermarkItems(store, cardModifier, onOpenPresets)
 }

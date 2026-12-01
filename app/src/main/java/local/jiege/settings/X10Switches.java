@@ -34,12 +34,12 @@ public final class X10Switches {
         }
     }
 
-    public static final String GROUP_MODES = "新增模式（改相机配置）";
-    public static final String GROUP_PHOTO = "拍照与画质";
-    public static final String GROUP_FILTERS = "滤镜与大师模式";
-    public static final String GROUP_MISC = "交互、声音与水印";
-    public static final String GROUP_GALLERY = "相册";
-    public static final String GROUP_DIAG = "诊断";
+    public static final String GROUP_MODES = "扩展模式";
+    public static final String GROUP_PHOTO = "画质与视频";
+    public static final String GROUP_FILTERS = "滤镜与大师";
+    public static final String GROUP_MISC = "交互与水印";
+    public static final String GROUP_GALLERY = "相册增强";
+    public static final String GROUP_DIAG = "开发诊断";
 
     public static final List<Switch> ALL;
 
@@ -50,7 +50,7 @@ public final class X10Switches {
         l.add(new Switch(ModuleSettings.X10_POP, GROUP_MODES, "POP 复古相机",
             "复古模式配置、POP 色调与鱼眼遮罩资产、补丁算法库", true, null));
         l.add(new Switch(ModuleSettings.X10_TILT, GROUP_MODES, "移轴模式",
-            "移轴模式配置与自研线性光光学虚化光斑引擎；改动后会重建相机模式列表", true, null));
+            "移轴模式配置与自研线性光光学虚化光斑引擎，虚化与光斑调参在“拍摄”页；改动后会重建相机模式列表", true, null));
         l.add(new Switch(ModuleSettings.X10_FOOD, GROUP_MODES, "美食模式",
             "更多模式中的美食、美食滤镜组与安全拍照管线；改动后会重建相机模式列表", true, null));
         l.add(new Switch(ModuleSettings.X10_PORTRAIT6X, GROUP_MODES, "人像 6x（140mm）",

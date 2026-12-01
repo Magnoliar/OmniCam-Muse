@@ -9,6 +9,7 @@
 *.zip
 *.idsig
 *.keystore
+*.jks
 
 # python caches
 __pycache__/
