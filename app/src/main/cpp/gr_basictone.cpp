@@ -13,6 +13,7 @@
 // as a new argument (loadLut(CamMode, const char *, bool)) and the CPU route
 // (process_CPU -> processCore_CPU -> loadContext_CPU -> loadLut) is hooked as well.
 #include <android/log.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
@@ -20,6 +21,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "device.h"
 #include "native_hooks.h"
 #include "offsets.h"
 
@@ -115,7 +117,17 @@ int withGrCaptureMode(int (*operation)(void *, int), void *frame, int stage) {
 
 int filterProcessV2(void *frame, int stage) {
     if (!isGrFrame(frame)) return originalFilterProcessV2(frame, stage);
-    // Registration happens before gr_effect_size is attached, so the V1 node's whole lifecycle
+    if (device::isX10pm()) {
+        // X10PM 10-bit P010 hardware-buffer captures require V2 (MsRenderHardwareBuffer);
+        // legacy V1 ignores capture_buffer_msb and outputs all-zero (pure green) YUV.
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true, std::memory_order_relaxed)) {
+            __android_log_print(ANDROID_LOG_INFO, kTag,
+                                "X10PM GR capture stays on native V2 MsRenderHardwareBuffer pipeline");
+        }
+        return originalFilterProcessV2(frame, stage);
+    }
+    // X9U only: Registration happens before gr_effect_size is attached, so the V1 node's whole lifecycle
     // is scoped to this call, where the frame is known to be GR. The per-image object is
     // consumed after capture; session and request modes are untouched.
     int registration = withGrCaptureMode(filterRegisterV1, frame, stage);
