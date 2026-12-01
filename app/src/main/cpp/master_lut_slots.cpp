@@ -40,16 +40,17 @@
 
 #include "master_fx_blue.h"
 #include "native_hooks.h"
+#include "offsets.h"
 
 namespace {
 
 constexpr char kTag[] = "MuseLutSlots";
 constexpr char kRicohLmt[] = "/data/user/0/com.oplus.camera/files/ricoh_gr/lmt";
 
-// BasicTone (libBasicTonePhotoX9.so, X9U stock libBasicTonePhoto md5 827ff5d7…) table pointers.
-constexpr size_t kLmtTable = 0xd48;
-constexpr size_t kOdtTable = 0xd50;
-constexpr size_t kScCwcmTable = 0xd58;
+// BasicTone table pointers (offsets.h): X9U libBasicTonePhotoX9.so (stock md5 827ff5d7…) 0xd48 / 0xd50 / 0xd58,
+// X10PM libBasicTonePhoto.so 0xf50 / 0xf58 / 0xf60 (same merges in loadContext and loadContext_CPU; on X10PM every
+// frame, master included, goes through this library). Set only after hook_guard verified the library.
+const offsets::BasicTone *bt;
 
 // Slot parameters, in MasterLutSlots.Param order.
 enum Param { kContrast, kFxBlue, kParamCount };
@@ -184,18 +185,18 @@ float *field(void *object, size_t offset) {
 
 uintptr_t resize(void *object, float *src, float *lut, float *dst, int nSrc, int nLut) {
     auto active = slots();
-    if (!basicToneMasterFrame() || (active->pre.empty() && active->post.empty()) || src != field(object, kLmtTable)) {
+    if (!basicToneMasterFrame() || (active->pre.empty() && active->post.empty()) || src != field(object, bt->lmtTable)) {
         return originalResize(object, src, lut, dst, nSrc, nLut);
     }
     int count = nSrc * nSrc * nSrc;
     std::vector<float> input(3 * static_cast<size_t>(count));
-    if (lut == field(object, kScCwcmTable)) {
+    if (lut == field(object, bt->scCwcmTable)) {
         applyPlanar({&active->pre}, src, input.data(), count, 0, count);
         uintptr_t result = originalResize(object, input.data(), lut, dst, nSrc, nLut);
         applyPlanar({&active->post}, dst, dst, count, 0, count);
         return result;
     }
-    if (lut == field(object, kOdtTable)) {
+    if (lut == field(object, bt->odtTable)) {
         applyPlanar({&active->pre, &active->post}, src, input.data(), count, 0, count);
         return originalResize(object, input.data(), lut, dst, nSrc, nLut);
     }
@@ -204,7 +205,7 @@ uintptr_t resize(void *object, float *src, float *lut, float *dst, int nSrc, int
 
 uintptr_t load3D(void *object, float *src, void *dst, int n) {
     auto active = slots();
-    if (!basicToneMasterFrame() || (active->pre.empty() && active->post.empty()) || src != field(object, kLmtTable)) {
+    if (!basicToneMasterFrame() || (active->pre.empty() && active->post.empty()) || src != field(object, bt->lmtTable)) {
         return originalLoad3D(object, src, dst, n);
     }
     int count = n * n * n;
@@ -238,12 +239,25 @@ uintptr_t resize2Rgb(float *src, float *lut, float *dst, int nSrc, int nLut, int
 }  // namespace
 
 void onLibraryLoadedForLutSlots(HookFunction hook, const char *name, void *handle) {
-    if (std::strstr(name, "libBasicTonePhotoX9.so") && !originalResize) {
+    const offsets::BasicTone *table = offsets::basicTone();
+    if (table && std::strstr(name, table->library) && !originalResize) {
+        if (!hookguard::verifyHandle("master LUT slots (BasicTone)", handle, "_ZN9BasicTone18MergeLutTet_resizeEPfS0_S0_ii",
+                                     table->buildId, table->checks, table->checkCount)) {
+            return;
+        }
+        bt = table;
         hookExport(hook, handle, "_ZN9BasicTone18MergeLutTet_resizeEPfS0_S0_ii",
                    reinterpret_cast<void *>(resize), reinterpret_cast<void **>(&originalResize), kTag);
         hookExport(hook, handle, "_ZN13BasicTone_OGL9load3DLutIDhEEiPfPT_i",
                    reinterpret_cast<void *>(load3D), reinterpret_cast<void **>(&originalLoad3D), kTag);
     } else if (std::strstr(name, "libCombineLut.so") && !originalResize2Rgb) {
+        // X10PM: /product/lib64/libCombineLut.so, pinned by build-id (the hook is on an export, the check keeps
+        // the interleaved-RGB contract of MergeLutTet_resize2rgb to the verified build).
+        if (const offsets::CombineLut *combine = offsets::combineLut();
+            combine && !hookguard::verifyHandle("master LUT slots (CombineLut)", handle, "_Z22MergeLutTet_resize2rgbPfS_S_iiii",
+                                                combine->buildId, combine->checks, combine->checkCount)) {
+            return;
+        }
         hookExport(hook, handle, "_Z22MergeLutTet_resize2rgbPfS_S_iiii",
                    reinterpret_cast<void *>(resize2Rgb), reinterpret_cast<void **>(&originalResize2Rgb), kTag);
     }

@@ -13,6 +13,13 @@
 // "oppo" keeps the stock master LMT; "hncs", "lumix_<style>" or "film_<film>" (looks/<name>.bin).
 // A missing file means HNCS, the default. Blend mode adds the tone and colour weights (percent) on
 // lines 3 and 4: the directory then holds all six LMTLut0..5, each the stock table blended with the look.
+//
+// X10PM (PMX110): capture reads LMTPhotoLut0..3 (LMTLutNum 4, byte-identical to LMTLut0..3), so the stock table
+// count is 4 and a live directory also serves LMTPhotoLut<n> (from its own LMTLut<n>, else LMTLut0). The engine
+// (hncs_engine.bin: same built-in gamma, proproc table and HDRT tone as X9U) is shared; the scene front stage
+// comes from mastercolor/x10pm/scene.bin when there is one, else the matrix front stage (scene.bin is X9U lens
+// calibration). Physical cameras: 2 main 24 mm, 3 ultra-wide 13 mm, 4 tele 70 mm, 6 tele + converter 230 mm,
+// 1 front (front stays stock). Files missing from the GR LMT tree fall back to the ODM lmt directory.
 #include <android/log.h>
 #include <camera/NdkCameraManager.h>
 #include <camera/NdkCameraMetadataTags.h>
@@ -41,6 +48,7 @@
 #include "master_core.h"
 #include "master_camera_id.h"
 #include "native_hooks.h"
+#include "device.h"
 
 void *gAlgoInterfaceHandle = nullptr;
 
@@ -50,6 +58,8 @@ constexpr char kTag[] = "MasterColor";
 constexpr char kRoot[] = "/data/user/0/com.oplus.camera/files/jiege/mastercolor";
 constexpr char kLive[] = "/data/user/0/com.oplus.camera/files/jiege/mastercolor/live/";
 constexpr char kStockLmt[] = "/odm/etc/camera/basictone/lmt/";
+constexpr char kGrLmt[] = "/data/user/0/com.oplus.camera/files/ricoh_gr/lmt/";
+constexpr char kX10pmData[] = "/data/user/0/com.oplus.camera/files/jiege/mastercolor/x10pm";
 constexpr int kKeepDirs = 48;
 constexpr int kPruneBatch = 32;
 constexpr long long kKeepBytes = 192ll << 20;  // live directories are pruned past this much disk (blend tables are 19 MB each)
@@ -75,8 +85,11 @@ bool engine() {
     static bool ok = false;
     std::call_once(once, [] {
         std::string error;
-        ok = mastercolor::loadEngine(std::string(kRoot) + "/hncs_engine.bin", &error);
-        if (ok) __android_log_print(ANDROID_LOG_INFO, kTag, "engine ready");
+        const bool x10pm = device::isX10pm();
+        mastercolor::setStockTables(x10pm ? 4 : 6);
+        ok = mastercolor::loadEngine(std::string(kRoot) + "/hncs_engine.bin", &error, x10pm ? kX10pmData : "", x10pm);
+        if (ok) __android_log_print(ANDROID_LOG_INFO, kTag, "engine ready (%d stock tables, %s front stage)", mastercolor::stockTables(),
+                                    mastercolor::sceneProfiles() ? "scene.bin" : "matrix");
         else __android_log_print(ANDROID_LOG_ERROR, kTag, "engine unavailable: %s", error.c_str());
     });
     return ok;
@@ -128,7 +141,7 @@ void pruneNow() {
             if (!haveTable && !haveKey) continue;
             long long bytes = haveTable ? table.st_size : 0;
             struct stat more{};
-            if (haveTable && ::stat((path + "/LMTLut1").c_str(), &more) == 0) bytes *= 6;   // blend mode: LMTLut0..5
+            if (haveTable && ::stat((path + "/LMTLut1").c_str(), &more) == 0) bytes *= mastercolor::stockTables();   // blend mode: every slot
             long time = std::max(haveTable ? long(table.st_mtime) : 0L, haveKey ? long(key.st_mtime) : 0L);
             dirs.push_back({time, bytes, path});
             total += bytes;
@@ -498,7 +511,7 @@ void masterColorPreparePath(const char *path) {
     if (inMaster || !path || std::strncmp(path, kLive, sizeof(kLive) - 1) != 0) return;
     const char *rest = path + sizeof(kLive) - 1;
     const char *slash = std::strchr(rest, '/');
-    if (!slash || std::strncmp(slash + 1, "LMTLut", 6) != 0) return;
+    if (!slash || (std::strncmp(slash + 1, "LMTLut", 6) != 0 && std::strncmp(slash + 1, "LMTPhotoLut", 11) != 0)) return;
     std::string dir(path, size_t(slash - path));
     inMaster = true;
     markUsed(dir);
@@ -511,8 +524,36 @@ void masterColorPreparePath(const char *path) {
 }
 
 // Path hook helper: serves every name inside a live directory. nullptr = leave the path alone.
+namespace {
+
+bool slotName(const char *name, const char *prefix, int &slot) {
+    size_t length = std::strlen(prefix);
+    if (std::strncmp(name, prefix, length) != 0) return false;
+    const char *digit = name + length;
+    if (digit[0] < '0' || digit[0] > '9' || digit[1] != 0) return false;
+    slot = digit[0] - '0';
+    return true;
+}
+
+// X10PM: GR tree (staged from the X9U module) lacks LMTPhotoLut<n> and possibly other X10 names.
+const char *grRemapPath(const char *path, char *buf, size_t n) {
+    const char *name = path + sizeof(kGrLmt) - 1;
+    if (!*name || std::strchr(name, '/') || existsRaw(path)) return nullptr;
+    int slot;
+    if (slotName(name, "LMTPhotoLut", slot)) {
+        std::snprintf(buf, n, "%sLMTLut%d", kGrLmt, slot);
+        if (existsRaw(buf)) return buf;
+    }
+    std::snprintf(buf, n, "%s%s", kStockLmt, name);
+    return buf;
+}
+
+}  // namespace
+
 const char *masterColorRemapPath(const char *path, char *buf, size_t n) {
-    if (!path || std::strncmp(path, kLive, sizeof(kLive) - 1) != 0) return nullptr;
+    if (!path) return nullptr;
+    if (device::isX10pm() && std::strncmp(path, kGrLmt, sizeof(kGrLmt) - 1) == 0) return grRemapPath(path, buf, n);
+    if (std::strncmp(path, kLive, sizeof(kLive) - 1) != 0) return nullptr;
     const char *rest = path + sizeof(kLive) - 1;
     const char *slash = std::strchr(rest, '/');
     if (!slash || !slash[1]) return nullptr;
@@ -520,9 +561,14 @@ const char *masterColorRemapPath(const char *path, char *buf, size_t n) {
     if (std::string_view(rest, size_t(slash - rest)).find(".tmp") != std::string_view::npos) return nullptr;
     const char *name = slash + 1;
     if (!std::strcmp(name, "LMTLut0") || !std::strcmp(name, "key.bin") || std::strstr(name, ".tmp")) return nullptr;
-    if (!std::strncmp(name, "LMTLut", 6) && name[6] >= '1' && name[6] <= '9' && name[7] == 0) {
-        if (existsRaw(path)) return nullptr;  // blend mode: the six tables are all baked
+    int slot;
+    if (slotName(name, "LMTLut", slot) && slot >= 1) {
+        if (existsRaw(path)) return nullptr;  // blend mode: every slot table is baked
         std::snprintf(buf, n, "%.*sLMTLut0", int(name - path), path);
+    } else if (slotName(name, "LMTPhotoLut", slot)) {
+        // X10PM capture names: served from the directory's own LMTLut<slot> (blend / x8u), else LMTLut0.
+        std::snprintf(buf, n, "%.*sLMTLut%d", int(name - path), path, slot);
+        if (slot != 0 && !existsRaw(buf)) std::snprintf(buf, n, "%.*sLMTLut0", int(name - path), path);
     } else {
         std::snprintf(buf, n, "%s%s", kStockLmt, name);
     }

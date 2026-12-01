@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # LSPosed entry point and routes library-load callbacks to the feature files.
 add_library(jiege_native SHARED
     native_entry.cpp
+    hook_guard.cpp
     capture_dump.cpp
     raw_dump.cpp
     ccm_dump.cpp

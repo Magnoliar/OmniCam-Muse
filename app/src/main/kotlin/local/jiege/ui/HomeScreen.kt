@@ -63,13 +63,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private const val CAMERA_PACKAGE = "com.oplus.camera"
 
 /** The 主页 tab: injection state with restarts, the log page, development verification, device/version facts. */
-internal fun LazyListScope.homeItems(cardModifier: Modifier, onOpenLog: () -> Unit) {
+internal fun LazyListScope.homeItems(cardModifier: Modifier, onOpenLog: () -> Unit, extra: (LazyListScope.() -> Unit)? = null) {
     item(key = "status") {
         val version = rememberVersionName(LocalContext.current.packageName)
         val state = rememberInjectionState()
         StatusCard(version = version, status = state.value?.summary ?: "正在检查", health = state.value?.health,
             modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 12.dp))
     }
+    extra?.invoke(this)
     item(key = "injection") {
         InjectionCard(rememberInjectionState(), cardModifier)
     }

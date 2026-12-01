@@ -475,9 +475,12 @@
   "CaptureParams.refreshEffectEntry": {
    "kind": "method",
    "in": "@CaptureParams",
-   "name": "Q3",
    "params": [],
-   "ret": "void"
+   "ret": "void",
+   "invokes": [
+    "@GrSupport.supported",
+    "Lcom/oplus/camera/common/thread/ThreadManager;->m(Ljava/lang/Runnable;)V"
+   ]
   },
   "CaptureParams.menuClick": {
    "kind": "method",
@@ -592,9 +595,11 @@
   "Mode.effectEntry": {
    "kind": "method",
    "in": "@BaseMode",
-   "name": "Li",
    "params": [],
-   "ret": "boolean"
+   "ret": "boolean",
+   "calledBy": [
+    "@Mode.effectEntryShown"
+   ]
   },
   "BeautyModel": {
    "kind": "class",
@@ -612,13 +617,33 @@
   "PalettePreview.flag": {
    "kind": "field",
    "in": "@PalettePreview",
-   "name": "f",
-   "type": "boolean"
+   "type": "boolean",
+   "writtenBy": [
+    "@PalettePreview.createEngine"
+   ],
+   "readBy": [
+    "@PalettePreview.prepareTextures"
+   ]
   },
   "PalettePreview.request": {
    "kind": "field",
    "in": "@PalettePreview",
-   "name": "l"
+   "type": "com.oplus.camera.filter.texturepreview.TexturePreviewRequest"
+  },
+  "PalettePreview.createEngine": {
+   "kind": "method",
+   "in": "@PalettePreview",
+   "name": "createEngine",
+   "params": [
+    "com.oplus.camera.filter.texturepreview.TexturePreviewRequest"
+   ],
+   "ret": "void"
+  },
+  "PalettePreview.prepareTextures": {
+   "kind": "method",
+   "in": "@PalettePreview",
+   "name": "prepareTextures",
+   "ret": "void"
   },
   "Mode.needBasicToneLut": {
    "kind": "method",
@@ -630,7 +655,6 @@
   },
   "Lut3dData.paletteMode": {
    "kind": "method",
-   "in": "com.oplus.camera.common.utils.Lut3dDataManager",
    "params": [
     "java.lang.String"
    ],
@@ -647,6 +671,15 @@
    "ret": "int",
    "fields": [
     "Landroid/hardware/camera2/CameraCharacteristics;->CONTROL_AF_AVAILABLE_MODES:Landroid/hardware/camera2/CameraCharacteristics$Key;"
+   ]
+  },
+  "Mode.effectEntryShown": {
+   "kind": "method",
+   "in": "@BaseMode",
+   "params": [],
+   "ret": "boolean",
+   "calledBy": [
+    "@EffectPanel.showRightButton"
    ]
   },
   "StageRequest.putBundle": {
@@ -1697,14 +1730,27 @@
   "Lut3d.mode": {
    "kind": "field",
    "in": "com.oplus.camera.common.utils.Lut3dDataManager",
-   "name": "P",
-   "type": "java.lang.String"
+   "type": "java.lang.String",
+   "writtenBy": [
+    "@Lut3d.load",
+    "@Lut3d.release"
+   ],
+   "readBy": [
+    "@Lut3d.update"
+   ]
   },
   "Lut3d.index": {
    "kind": "field",
    "in": "com.oplus.camera.common.utils.Lut3dDataManager",
-   "name": "M",
-   "type": "int"
+   "type": "int",
+   "multi": true,
+   "writtenBy": [
+    "@Lut3d.load",
+    "@Lut3d.release"
+   ],
+   "readBy": [
+    "@Lut3d.load"
+   ]
   },
   "Lut3d.update": {
    "kind": "method",
@@ -1713,6 +1759,17 @@
    "ret": "void",
    "strings": [
     "updateBasicToneData, palette branch skip process, capModeName: "
+   ]
+  },
+  "Lut3d.release": {
+   "kind": "method",
+   "in": "com.oplus.camera.common.utils.Lut3dDataManager",
+   "params": [
+    "boolean"
+   ],
+   "ret": "void",
+   "invokes": [
+    "Lcom/oplus/ocs/camera/CombineLutHelper;->release()V"
    ]
   },
   "StageRequest.pictureCallback": {
@@ -1747,20 +1804,51 @@
   "Zoom.labelBitmap": {
    "kind": "field",
    "in": "com.oplus.camera.feature.zoom.view.ZoomSeekBar",
-   "name": "I6",
-   "type": "android.graphics.Bitmap"
+   "type": "android.graphics.Bitmap",
+   "readBy": [
+    "@Zoom.drawLabelBitmap"
+   ]
   },
   "Zoom.fadeLabels": {
    "kind": "method",
    "in": "com.oplus.camera.feature.zoom.view.ZoomSeekBar",
-   "name": "b",
    "params": [],
-   "ret": "void"
+   "ret": "void",
+   "invokes": [
+    "@ZoomBase.labelAnim"
+   ]
+  },
+  "Zoom.drawLabelBitmap": {
+   "kind": "method",
+   "in": "com.oplus.camera.feature.zoom.view.ZoomSeekBar",
+   "params": [
+    "android.graphics.Canvas",
+    "float",
+    "float",
+    "float"
+   ],
+   "ret": "void",
+   "invokes": [
+    "Landroid/graphics/Canvas;->drawBitmap(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V"
+   ]
   },
   "ZoomBase.fadeLabels": {
    "kind": "method",
    "in": "@ZoomBase",
    "overrideOf": "@Zoom.fadeLabels"
+  },
+  "ZoomBase.labelAnim": {
+   "kind": "method",
+   "in": "@ZoomBase",
+   "params": [
+    "boolean"
+   ],
+   "ret": "void",
+   "invokes": [
+    "Landroid/animation/AnimatorSet;->start()V",
+    "Landroid/animation/AnimatorSet;->cancel()V",
+    "Landroid/os/Handler;->sendEmptyMessageDelayed(IJ)Z"
+   ]
   },
   "ZoomUi.bar": {
    "kind": "field",
@@ -1783,84 +1871,6 @@
     "@SoundPlayer.refresh"
    ],
    "multi": true
-  },
-  "Shutter.b3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "b3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.c3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "c3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.d3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "d3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.e3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "e3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.g3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "g3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.h3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "h3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.l3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "l3",
-   "type": "android.graphics.RectF"
-  },
-  "Shutter.t4": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "t4",
-   "type": "android.graphics.SweepGradient"
-  },
-  "Shutter.H4": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "H4",
-   "type": "android.graphics.LinearGradient"
-  },
-  "Shutter.I4": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "I4",
-   "type": "android.graphics.LinearGradient"
-  },
-  "Shutter.s3": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "s3",
-   "type": "android.graphics.Paint"
-  },
-  "Shutter.j1": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "j1",
-   "type": "int"
-  },
-  "Shutter.k1": {
-   "kind": "field",
-   "in": "com.oplus.camera.control.MainShutterButton",
-   "name": "k1",
-   "type": "int"
   },
   "BitmapUtil.cropCenterByScale": {
    "kind": "method",
@@ -2532,28 +2542,41 @@
   "FilterPresenter.palette": {
    "kind": "method",
    "in": "@FilterPresenter",
-   "name": "X3",
    "params": [],
-   "ret": "boolean"
+   "ret": "boolean",
+   "strings": [
+    "key_support_palette"
+   ]
   },
   "FilterPresenter.styleMode": {
    "kind": "method",
    "in": "@FilterPresenter",
-   "name": "O3",
    "params": [],
-   "ret": "boolean"
+   "ret": "boolean",
+   "strings": [
+    "professional",
+    "vibe"
+   ],
+   "calledBy": [
+    "@FilterPresenter.scrollNext"
+   ]
   },
   "FilterPresenter.styleTarget": {
    "kind": "field",
    "in": "@FilterPresenter",
-   "name": "t1",
-   "type": "int"
+   "type": "int",
+   "writtenBy": [
+    "@FilterPresenter.clampStyle"
+   ]
   },
   "FilterPresenter.paletteList": {
    "kind": "field",
    "in": "@FilterPresenter",
-   "name": "M0",
-   "type": "boolean"
+   "type": "boolean",
+   "readBy": [
+    "@FilterPresenter.reloadStrip",
+    "@FilterStripHost.inRange"
+   ]
   },
   "FilterPresenter.clampStyle": {
    "kind": "method",
@@ -2563,18 +2586,23 @@
     "int"
    ],
    "ret": "boolean",
-   "fields": [
-    "@FilterPresenter.styleTarget"
+   "calledBy": [
+    "@FilterPresenter.scrollNext"
    ]
   },
   "FilterPresenter.storeStyle": {
    "kind": "method",
    "in": "@FilterPresenter",
-   "name": "p4",
    "params": [
     "int"
    ],
-   "ret": "void"
+   "ret": "void",
+   "calledBy": [
+    "@FilterPresenter.scrollNext"
+   ],
+   "invokes": [
+    "Lcom/oplus/camera/data/DataManager;->getInstance()Lcom/oplus/camera/data/DataManager;"
+   ]
   },
   "FilterPresenter.applyFilter": {
    "kind": "method",
@@ -2643,6 +2671,37 @@
     "boolean"
    ],
    "ret": "void"
+  },
+  "FilterPresenter.scrollNext": {
+   "kind": "method",
+   "in": "@FilterPresenter",
+   "params": [],
+   "ret": "void",
+   "strings": [
+    "scrollToNextEffectStyle return, effect style param adjusting"
+   ]
+  },
+  "CameraHandler.handleMessage": {
+   "kind": "method",
+   "name": "handleMessage",
+   "params": [
+    "android.os.Message"
+   ],
+   "ret": "void",
+   "strings": [
+    "com.oplus.blockVibration.delay"
+   ]
+  },
+  "EffectPanel.showRightButton": {
+   "kind": "method",
+   "params": [
+    null
+   ],
+   "ret": "void",
+   "strings": [
+    "EffectPanelUIContainer",
+    "showRightMenuButton, blur menu is showing, so return"
+   ]
   }
  },
  "gallery": {
@@ -2778,14 +2837,17 @@
   "Section.root": {
    "kind": "field",
    "in": "com.oplus.gallery.photoeditor.editingvvm.watermarkCamera.WatermarkCameraSection",
-   "name": "q",
-   "type": "androidx.constraintlayout.widget.ConstraintLayout"
+   "type": "androidx.constraintlayout.widget.ConstraintLayout",
+   "readBy": [
+    "@Section.segmentSetup",
+    "@Section.refreshStyles"
+   ]
   },
   "Editing.context": {
    "kind": "field",
    "in": "com.oplus.gallery.photoeditor.editingvvm.BaseEditingSection",
-   "name": "g",
-   "type": "android.content.Context"
+   "type": "android.content.Context",
+   "static": false
   },
   "Personalized.setup": {
    "kind": "method",
@@ -2798,14 +2860,22 @@
   "Personalized.style": {
    "kind": "field",
    "in": "com.oplus.gallery.photoeditor.editingvvm.watermarkpersonalized.WatermarkPersonalizedEditSection",
-   "name": "g1",
-   "type": "java.lang.String"
+   "type": "java.lang.String",
+   "writtenBy": [
+    "@Personalized.setup",
+    "Lcom/oplus/gallery/photoeditor/editingvvm/watermarkpersonalized/WatermarkPersonalizedEditSection;->onCreate()V"
+   ]
   },
   "Personalized.labels": {
    "kind": "field",
    "in": "com.oplus.gallery.photoeditor.editingvvm.watermarkpersonalized.WatermarkPersonalizedEditSection",
-   "name": "Y0",
-   "type": "java.util.List"
+   "type": "java.util.List",
+   "readBy": [
+    "@Personalized.setup"
+   ],
+   "notWrittenBy": [
+    "@Personalized.setup"
+   ]
   },
   "Extend.parse": {
    "kind": "method",

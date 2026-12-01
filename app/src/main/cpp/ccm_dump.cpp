@@ -1,5 +1,7 @@
 #include "capture_dump.h"
 #include "ccm_dump_source.h"
+#include "ccm_dump_source_x10pm.h"
+#include "device.h"
 
 #include <android/log.h>
 #include <algorithm>
@@ -25,7 +27,8 @@ template <typename T> T field(const void *base, size_t offset) {
 }
 template <typename T> T scalar(const Arg &arg) { return field<T>(arg.value, 0); }
 
-// Offsets are from this PMA110 library's exported CLApi dispatch wrappers.
+// Offsets are from the exported CLApi dispatch wrappers (PMA110 and PMX110 alike; nat2_hooks.h kClSlots,
+// checked at install by capture_dump.cpp).
 struct Api {
     int (*queueInfo)(void *, unsigned, size_t, void *, size_t *);
     void *(*createProgram)(void *, unsigned, const char **, const size_t *, int *);
@@ -65,6 +68,48 @@ bool clOk(int code, const char *operation) {
     return false;
 }
 
+// One ProProc kernel's argument layout and the auxiliary program that replays its prefix.
+struct FloatField {
+    const char *name;
+    int index;
+};
+struct Layout {
+    int count;             // arguments of the stock kernel
+    int dst, dstOffsetY, dstHeight, ccm, lux, noiseEnabled, offsetX, offsetY;
+    const FloatField *floats;
+    size_t floatCount;
+    const char *source;
+    const char *options;
+    const char *kernel2f;  // null when the device has no 2F kernel
+    const char *kernel3f;
+};
+
+// X9U (PMA110): proproc_rgb_p010_u16_c1_buf / proproc3F_rgb_p010_u16_c1_buf, 43 arguments.
+constexpr FloatField kX9uFloats[] = {{"red_gain", 12}, {"blue_gain", 13}, {"awb_max_value", 14}, {"isp_gain", 15},
+    {"max_value", 20}, {"noise_weight", 10}, {"noise_threshold", 11}, {"random_num", 21}, {"out_scale_w", 24},
+    {"out_scale_h", 25}, {"white_level", 31}};
+constexpr Layout kX9u = {43, 28, 29, 30, 17, 16, 6, 26, 27, kX9uFloats, sizeof kX9uFloats / sizeof *kX9uFloats, kCcmDumpSource,
+    "-cl-std=CL2.0 -O3 -cl-mad-enable -cl-single-precision-constant -DCL_KHR_FP16_ENABLE=1 -DCL_PLATFORM_QCOM",
+    "capture_linear_rgb", "capture_linear3f_rgb"};
+
+// X10PM (PMX110, MediaTek): only proproc3F_rgb_p010_u16_c1_buf, 41 arguments (stock source in libOPAlgoCamHybridRaw):
+// red/blue/awbmax/ispgain 21-24, lux 25, ccm 26, gamma table/max scale 27/28, max value 29, out scale 32/33,
+// offset 34/35, dst 36, dst offset Y / height 37/38, white level 39. Build options as the stock MTK ones.
+constexpr FloatField kX10pmFloats[] = {{"red_gain", 21}, {"blue_gain", 22}, {"awb_max_value", 23}, {"isp_gain", 24},
+    {"max_value", 29}, {"noise_weight", 13}, {"gamma_max_scale", 28}, {"out_scale_w", 32}, {"out_scale_h", 33},
+    {"white_level", 39}};
+constexpr Layout kX10pm = {41, 36, 37, 38, 26, 25, 6, 34, 35, kX10pmFloats, sizeof kX10pmFloats / sizeof *kX10pmFloats,
+    kCcmDumpSourceX10pm,
+    "-cl-std=CL2.0 -O3 -w -cl-mad-enable -cl-single-precision-constant -DCL_KHR_FP16_ENABLE=1 -DCL_PLATFORM_MTK",
+    nullptr, "capture_linear3f_rgb"};
+
+// The layout of this call, or null: the X10PM one only on the X10PM, the X9U one everywhere else (as before).
+const Layout *layoutFor(const std::string &name, ptrdiff_t count) {
+    bool is3f = name.rfind("proproc3F_", 0) == 0;
+    if (device::isX10pm()) return is3f && count == kX10pm.count ? &kX10pm : nullptr;
+    return count == kX9u.count ? &kX9u : nullptr;
+}
+
 struct Program {
     Api api;
     void *program = nullptr;
@@ -74,14 +119,13 @@ struct Program {
         for (void *kernel : kernels) if (kernel) api.releaseKernel(kernel);
         if (program) api.releaseProgram(program);
     }
-    bool build(void *context, void *device) {
+    bool build(void *context, void *device, const Layout &layout) {
         int error = 0;
-        const char *source = kCcmDumpSource;
+        const char *source = layout.source;
         program = api.createProgram(context, 1, &source, nullptr, &error);
         if (!clOk(error, "createProgram")) return false;
         const void *devices[] = {device};
-        error = api.buildProgram(program, 1, devices,
-            "-cl-std=CL2.0 -O3 -cl-mad-enable -cl-single-precision-constant -DCL_KHR_FP16_ENABLE=1 -DCL_PLATFORM_QCOM", nullptr, nullptr);
+        error = api.buildProgram(program, 1, devices, layout.options, nullptr, nullptr);
         if (!clOk(error, "buildProgram")) {
             size_t size = 0;
             api.buildInfo(program, device, 0x1183, 0, nullptr, &size);
@@ -90,9 +134,11 @@ struct Program {
             __android_log_print(ANDROID_LOG_ERROR, TAG, "%s", log.data());
             return false;
         }
-        kernels[0] = api.createKernel(program, "capture_linear_rgb", &error);
-        if (!clOk(error, "create 2F kernel")) return false;
-        kernels[1] = api.createKernel(program, "capture_linear3f_rgb", &error);
+        if (layout.kernel2f) {
+            kernels[0] = api.createKernel(program, layout.kernel2f, &error);
+            if (!clOk(error, "create 2F kernel")) return false;
+        }
+        kernels[1] = api.createKernel(program, layout.kernel3f, &error);
         return clOk(error, "create 3F kernel");
     }
 };
@@ -117,7 +163,7 @@ std::mutex captureMutex;
 std::unordered_map<void *, std::unique_ptr<Program>> programs;
 std::unordered_map<void *, std::unique_ptr<Frame>> frames;
 
-std::string metadata(const Arg *args, int width, int height, const std::array<float, 9> &ccm, const std::string &kernel) {
+std::string metadata(const Layout &layout, const Arg *args, int width, int height, const std::array<float, 9> &ccm, const std::string &kernel) {
     std::ostringstream text;
     text << "{\n\"stage\":\"post-WB/CCM, pre-gamma\",\n\"kernel\":\"" << kernel << "\",\n\"file\":\"ccm_rgb.f32\","
          << "\n\"dtype\":\"little-endian float32\",\n\"layout\":\"H,W,RGB interleaved\","
@@ -127,13 +173,11 @@ std::string metadata(const Arg *args, int width, int height, const std::array<fl
          << ",\n\"source_width\":" << scalar<int>(args[1])
          << ",\n\"source_height\":" << scalar<int>(args[2])
          << ",\n\"source_stride\":" << scalar<int>(args[3]);
-    const std::pair<const char *, int> values[] = {{"red_gain",12},{"blue_gain",13},{"awb_max_value",14},
-        {"isp_gain",15},{"max_value",20},{"noise_weight",10},{"noise_threshold",11},{"random_num",21},
-        {"out_scale_w",24},{"out_scale_h",25},{"white_level",31}};
-    for (auto value : values) text << ",\n\"" << value.first << "\":" << scalar<float>(args[value.second]);
-    text << ",\n\"lux_index\":" << scalar<int>(args[16])
-         << ",\n\"noise_enabled\":" << int(scalar<uint8_t>(args[6]))
-         << ",\n\"offset_x\":" << scalar<int>(args[26]) << ",\n\"offset_y\":" << scalar<int>(args[27])
+    for (size_t i = 0; i < layout.floatCount; ++i)
+        text << ",\n\"" << layout.floats[i].name << "\":" << scalar<float>(args[layout.floats[i].index]);
+    text << ",\n\"lux_index\":" << scalar<int>(args[layout.lux])
+         << ",\n\"noise_enabled\":" << int(scalar<uint8_t>(args[layout.noiseEnabled]))
+         << ",\n\"offset_x\":" << scalar<int>(args[layout.offsetX]) << ",\n\"offset_y\":" << scalar<int>(args[layout.offsetY])
          << ",\n\"ccm\":[";
     for (size_t i = 0; i < ccm.size(); ++i) text << (i ? "," : "") << ccm[i];
     text << "],\n\"method\":\"same-frame stock prefix in separate GPU buffer\"\n}\n";
@@ -142,13 +186,19 @@ std::string metadata(const Arg *args, int width, int height, const std::array<fl
 
 void capture(void *engine, const Args &builder, unsigned dim, const size_t *offset, const size_t *global, const size_t *local, const std::string &name) {
     const auto count = builder.end - builder.begin;
-    if (count != 43 || dim != 2) {
-        __android_log_print(ANDROID_LOG_ERROR, TAG, "ProProc arguments=%td dimension=%u", count, dim);
+    const Layout *layout = layoutFor(name, count);
+    if (!layout || dim != 2) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "ProProc %s arguments=%td dimension=%u", name.c_str(), count, dim);
         return;
     }
     const Arg *args = builder.begin;
-    int width = int(global[0]), height = scalar<int>(args[30]);
-    int firstRow = int(offset ? offset[1] : 0) + scalar<int>(args[29]);
+    // The pointer arguments the dump replaces or reads must be buffers.
+    if (args[layout->dst].size != sizeof(void *) || args[layout->ccm].size != sizeof(void *) || args[0].size != sizeof(void *)) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "ProProc %s: unexpected argument sizes", name.c_str());
+        return;
+    }
+    int width = int(global[0]), height = scalar<int>(args[layout->dstHeight]);
+    int firstRow = int(offset ? offset[1] : 0) + scalar<int>(args[layout->dstOffsetY]);
     int rows = int(global[1]);
     if (width <= 0 || height <= 0 || firstRow < 0 || firstRow + rows > height || (offset && offset[0])) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "unsupported geometry %dx%d rows %d+%d", width, height, firstRow, rows);
@@ -162,10 +212,10 @@ void capture(void *engine, const Args &builder, unsigned dim, const size_t *offs
     auto &program = programs[context];
     if (!program) {
         auto candidate = std::make_unique<Program>(api);
-        if (!candidate->build(context, device)) return;
+        if (!candidate->build(context, device, *layout)) return;
         program = std::move(candidate);
     }
-    void *key = scalar<void *>(args[28]);
+    void *key = scalar<void *>(args[layout->dst]);
     auto &slot = frames[key];
     if (!slot || slot->width != width || slot->height != height) {
         auto frame = std::make_unique<Frame>(api, width, height);
@@ -177,8 +227,8 @@ void capture(void *engine, const Args &builder, unsigned dim, const size_t *offs
             return;
         }
         std::array<float, 9> ccm{};
-        if (!clOk(api.read(queue, scalar<void *>(args[17]), 1, 0, sizeof(ccm), ccm.data(), 0, nullptr, nullptr), "read CCM")) return;
-        frame->metadata = metadata(args, width, height, ccm, name);
+        if (!clOk(api.read(queue, scalar<void *>(args[layout->ccm]), 1, 0, sizeof(ccm), ccm.data(), 0, nullptr, nullptr), "read CCM")) return;
+        frame->metadata = metadata(*layout, args, width, height, ccm, name);
         slot = std::move(frame);
     }
     Frame &frame = *slot;
@@ -192,10 +242,15 @@ void capture(void *engine, const Args &builder, unsigned dim, const size_t *offs
         frame.bufferBytes = tileBytes;
     }
     void *kernel = program->kernels[name.rfind("proproc3F_", 0) == 0 ? 1 : 0];
+    if (!kernel) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "no auxiliary kernel for %s", name.c_str());
+        return;
+    }
+    const unsigned dst = unsigned(layout->dst);
     bool ok = true;
-    for (unsigned i = 0; i < 43 && ok; ++i)
-        ok = clOk(api.setArg(kernel, i, i == 28 ? sizeof(frame.buffer) : args[i].size,
-                             i == 28 ? &frame.buffer : args[i].value), "set auxiliary arg");
+    for (unsigned i = 0; i < unsigned(layout->count) && ok; ++i)
+        ok = clOk(api.setArg(kernel, i, i == dst ? sizeof(frame.buffer) : args[i].size,
+                             i == dst ? &frame.buffer : args[i].value), "set auxiliary arg");
     if (ok) ok = clOk(api.enqueue(queue, kernel, dim, offset, global, local, 0, nullptr, nullptr), "enqueue auxiliary kernel");
     if (ok) ok = clOk(api.finish(queue), "finish auxiliary kernel");
     const size_t start = size_t(firstRow) * width * 12, size = size_t(rows) * width * 12;

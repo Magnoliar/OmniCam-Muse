@@ -56,6 +56,18 @@ public final class X10FilterPort {
     }
 
     /**
+     * Find X10 Pro Max: camera 7.013 already ships 清透 / 琥珀 (FilterHelper maps qing_tou.bin / hu_po.bin to
+     * 123 / 124 and the soft-light combinations 1096/1097, 2096/2097; the LUTs are in /odm/etc/camera/meishe_lut)
+     * and the X10 palette, so only the style switch count, which follows the filters the module adds, is kept.
+     */
+    public static void installX10pm(ClassLoader classLoader) {
+        // Mode names are read by MasterFilmLuts (card titles) as well.
+        ModeName.install(classLoader);
+        hookStyleSwitchCount(classLoader);
+        XposedBridge.log(TAG + ": X10PM, stock X10 filters and palette kept");
+    }
+
+    /**
      * FilterPresenter.styleCount() is the effect-style switch count. With filters added to the
      * groups it must follow the displayed style list (FilterPresenter.types()) instead of the
      * stock count.
@@ -394,7 +406,7 @@ public final class X10FilterPort {
             Class<?> keys = XposedHelpers.findClass("com.oplus.ocs.camera.common.util.ParameterKeys", classLoader);
             final Class<?> converter = XposedHelpers.findClass("com.oplus.ocs.camera.consumer.ApsDataConvert", classLoader);
             final Class<?> switches = XposedHelpers.findClass("com.oplus.ocs.camera.consumer.apsAdapter.config.AlgoSwitchConfig", classLoader);
-            final Object algorithmKey = XposedHelpers.getStaticObjectField(keys, "KEY_CAPTURE_ALGO_LIST");
+            final Object algorithmKey = local.jiege.hook.common.ApsKeys.captureAlgoList(classLoader);
             XposedHelpers.findAndHookMethod(processor, "createMetaItemInfo", tagClass,
                 new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam x) {

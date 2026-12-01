@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.SoundPool;
+import android.os.Message;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -86,11 +87,21 @@ public final class ShutterSound {
 
         // SoundPlayer.silence() silences the ringer on purpose (CameraManager message 15) until
         // SoundPlayer.unsilence() restores it; sounds stay off in that window, as in the stock camera.
-        XposedBridge.hookMethod(symbols.method("SoundPlayer.silence"), new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                cameraSilenced = true;
-            }
-        });
+        if (symbols.has("SoundPlayer.silence")) {
+            XposedBridge.hookMethod(symbols.method("SoundPlayer.silence"), new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    cameraSilenced = true;
+                }
+            });
+        } else {
+            XposedBridge.hookMethod(symbols.method("CameraHandler.handleMessage"), new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (((Message) param.args[0]).what == 15) {
+                        cameraSilenced = true;
+                    }
+                }
+            });
+        }
         XposedBridge.hookMethod(symbols.method("SoundPlayer.unsilence"), new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 cameraSilenced = false;

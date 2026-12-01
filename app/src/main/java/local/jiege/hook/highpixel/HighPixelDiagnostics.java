@@ -3,6 +3,7 @@ package local.jiege.hook.highpixel;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
 import java.util.Arrays;
+import local.jiege.hook.common.ApsKeys;
 import local.jiege.hook.common.Log;
 
 /**
@@ -19,8 +20,7 @@ final class HighPixelDiagnostics {
     static void install(ClassLoader classLoader) throws Throwable {
         Class<?> processor = XposedHelpers.findClass("com.oplus.ocs.camera.consumer.ApsProcessor", classLoader);
         Class<?> tagClass = XposedHelpers.findClass("com.oplus.ocs.camera.common.util.CameraRequestTag", classLoader);
-        Class<?> keys = XposedHelpers.findClass("com.oplus.ocs.camera.common.util.ParameterKeys", classLoader);
-        final Object algorithmKey = XposedHelpers.getStaticObjectField(keys, "KEY_CAPTURE_ALGO_LIST");
+        final Object algorithmKey = ApsKeys.captureAlgoList(classLoader);
         XposedHelpers.findAndHookMethod(processor, "createMetaItemInfo", tagClass, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 try {

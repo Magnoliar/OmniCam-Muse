@@ -1,0 +1,177 @@
+{
+ "library": "/odm/lib64/libAlgoInterface.so",
+ "device": "OPPO Find X10 Pro Max PMX110, ColorOS PMX110_17.0.1.204(CN01)",
+ "md5": "bf6e4895134819d1513ca28ce9dad15d",
+ "build_id": "565b444890b1e851c31694a8575b739f",
+ "size": 27897128,
+ "note": "Addresses are vaddrs; file offset == vaddr for the RX segment (0x4dc000..). fingerprint = first 32 bytes (hex) at addr. word = little-endian 32-bit instruction word.",
+ "functions": {
+  "getSettingInt": {
+   "addr": "0x50aa88",
+   "desc": "settings accessor int(settings*, std::string const& key, int def); X9U 0x150cdd0",
+   "fingerprint": "5f2403d5ff4302d1fd7b06a9f53b00f9f44f08a9fd83019155d03bd5f303022a"
+  },
+  "getSettingBool": {
+   "addr": "0x50b614",
+   "desc": "settings accessor bool(settings*, key, bool def)",
+   "fingerprint": "5f2403d5ff4302d1fd7b06a9f53b00f9f44f08a9fd83019155d03bd5f303022a"
+  },
+  "getFloat": {
+   "addr": "0x515628",
+   "desc": "metadata float getter: x0 settings, x1 std::string*, s0 default; X9U 0x1528f38",
+   "fingerprint": "5f2403d5ff4302d1e83300fdfd7b07a9f44f08a9fdc3019154d03bd50840201e"
+  },
+  "addDefinitePipeline": {
+   "addr": "0x10a4340",
+   "desc": "ApsCapDecisionMode::addDefinitePipeline",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN18ApsCapDecisionMode19addDefinitePipelineEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi11SubAlgoTypei"
+  },
+  "updatePipeline": {
+   "addr": "0x10a8e70",
+   "desc": "ApsCapDecisionMode::updatePipeline",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN18ApsCapDecisionMode14updatePipelineEPN7android8pipeline13ProcPipelineCEiRKS2_"
+  },
+  "setMesheFilterParam": {
+   "addr": "0xa4dc20",
+   "desc": "android::setMesheFilterParam; X9U join 0x1ad02a4",
+   "fingerprint": "5f2403d5ef3bb66ded33016deb2b026de923036dfd7b04a9fc6f05a9fa6706a9",
+   "symbol": "_ZN7android19setMesheFilterParamEPNS_15AlgoProcessDataERKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEERKNS_13OPFilterParamER14SMsEffectParamRPvRKi"
+  },
+  "doFilterProcessV2": {
+   "addr": "0xa53c20",
+   "desc": "android::doFilterProcessV2; X9U skip check 0x1ad2e64",
+   "fingerprint": "5f2403d5e80f19fcfd7b01a9fc6f02a9fa6703a9f85f04a9f65705a9f44f06a9",
+   "symbol": "_ZN7android17doFilterProcessV2EPNS_15AlgoProcessDataEi"
+  },
+  "basicTonePrecheck": {
+   "addr": "0xff89a0",
+   "desc": "function containing (b) precheck 0xff8b50 (not exported)",
+   "fingerprint": "ff4303d1fd7b08a9f94b00f9f85f0aa9f6570ba9f44f0ca9fd03029158d03bd5"
+  }
+ },
+ "calls": {
+  "getLmtParamsV1_getSettingInt": {
+   "addr": "0xfeb5dc",
+   "word": "97d47d2b",
+   "desc": "bl getSettingInt inside getLmtParamsV1 (nat1 hook site)"
+  }
+ },
+ "decision_classes": {
+  "ApsCapDecisionRearNormal26015::addCommonPipelines": {
+   "addr": "0x1257970",
+   "desc": "X9U suffix 25021",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN29ApsCapDecisionRearNormal2601518addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi"
+  },
+  "ApsCapDecisionFrontNormal26015::addCommonPipelines": {
+   "addr": "0x1277d40",
+   "desc": "",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN30ApsCapDecisionFrontNormal2601518addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi"
+  },
+  "ApsCapDecisionRearBokeh26015::addCommonPipelines": {
+   "addr": "0x12c8940",
+   "desc": "stock already adds palette node",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN28ApsCapDecisionRearBokeh2601518addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi"
+  },
+  "ApsCapDecisionFrontBokeh26015::addCommonPipelines": {
+   "addr": "0x130b120",
+   "desc": "stock already adds palette node",
+   "fingerprint": "5f2403d5fd7bbaa9fc6f01a9fa6702a9f85f03a9f65704a9f44f05a9fd030091",
+   "symbol": "_ZN29ApsCapDecisionFrontBokeh2601518addCommonPipelinesEPN7android8pipeline13ProcPipelineCEPNS0_15AlgoProcessDataERi"
+  }
+ },
+ "struct_offsets": {
+  "AlgoProcessData.settings": "0x8110",
+  "AlgoProcessData.captureMode": "0x18",
+  "SMsEffectParam.grainAmount": "0x44",
+  "SMsEffectParam.grainFlag": "0x40",
+  "setMesheFilterParam.grainAmount_sp": "0x70 (X9U 0x60)",
+  "doFilterProcessV2.tmpString_sp": "0x308 (X9U 0x2c8)"
+ },
+ "strings": {
+  "filter_grain_amount": {
+   "addr": "0x1dcdb9",
+   "bytes": "66696c7465725f677261696e5f616d6f756e7400"
+  }
+ },
+ "patches": {
+  "a_rear_normal_basictone": {
+   "addr": "0x1257c9c",
+   "orig": "36000440",
+   "new": "d503201f",
+   "prev": "97cace5f",
+   "next": "394163e8",
+   "asm": "tbz w0,#0,0x1257d24 -> nop"
+  },
+  "a_front_normal_basictone": {
+   "addr": "0x1278074",
+   "orig": "36000440",
+   "new": "d503201f",
+   "prev": "97ca4d69",
+   "next": "394163e8",
+   "asm": "tbz w0,#0,0x12780fc -> nop"
+  },
+  "b_basictone_pop_zero_skip": {
+   "addr": "0xff8b50",
+   "orig": "340001c8",
+   "new": "d503201f",
+   "prev": "2a090108",
+   "next": "2a1f03f3",
+   "asm": "cbz w8,0xff8b88 -> nop"
+  },
+  "d_grain_join": {
+   "addr": "0xa51428",
+   "orig": "394002e9",
+   "new": "b 0x1657a40 (grain_join)",
+   "prev": "942fabc7",
+   "next": "5290221c",
+   "grain_block": "0xa50c10",
+   "needs": "w25=0x8110, x22=SMsEffectParam*"
+  },
+  "d_skip_check": {
+   "addr": "0xa540d4",
+   "orig": "3500096b",
+   "new": "b 0x1657a64 (skip_check)",
+   "prev": "9a890148",
+   "next": "b5000948",
+   "skip": "0xa540dc",
+   "process": "0xa54200"
+  },
+  "cave": {
+   "free": "0x1657a30-0x1658000",
+   "tail_at": "0x1657a40",
+   "tail_len": "0x6c",
+   "rx_pt_load_size": "0x117ba30 -> 0x117c000",
+   "next_pt_load": "0x1658000"
+  },
+  "c_palette": "not needed on X10PM"
+ },
+ "do_not_touch_nat1": {
+  "0x50aa88": "d503245f",
+  "0xfeb5a4": "52902217",
+  "0xfeb5a8": "f0ff8f2a",
+  "0xfeb5ac": "9133014a",
+  "0xfeb5b0": "52800589",
+  "0xfeb5b4": "910323e1",
+  "0xfeb5b8": "39006268",
+  "0xfeb5bc": "2a1f03e2",
+  "0xfeb5c0": "f8776a80",
+  "0xfeb5c4": "39037fff",
+  "0xfeb5c8": "3dc00140",
+  "0xfeb5cc": "390323e9",
+  "0xfeb5d0": "f840e148",
+  "0xfeb5d4": "3c831380",
+  "0xfeb5d8": "f803f388",
+  "0xfeb5dc": "97d47d2b",
+  "0xfeb8b8": "b9401a88",
+  "0xfeb344": "b9003e68",
+  "0xfea5b8": "f947fe96",
+  "0xfea5c4": "f948c281",
+  "0xfe8f7c": "39006a68",
+  "0xa42ea0": "51009508"
+ }
+}

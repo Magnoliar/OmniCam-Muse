@@ -11,6 +11,9 @@
 // The eps instructions are found, not assumed: the function is looked up by its exported name in
 // the library file, then the "mov / movk" pair that builds the stock eps is searched inside its
 // body. Anything that does not match leaves the library untouched.
+// X10PM (libOPAlgoCamHDRTransformCamera.so build-id e3ee216e…): the function is exported at 0x2e7d80 and the single
+// eps pair is at 0x2e7e8c / 0x2e7e98 (offsets.h); the library's build-id and those two words are verified by
+// hook_guard first, and the pair found by the search must be exactly that one. Unknown devices: no patch.
 #include <android/log.h>
 #include <atomic>
 #include <cstdint>
@@ -28,6 +31,7 @@
 #include <vector>
 
 #include "native_hooks.h"
+#include "offsets.h"
 
 namespace {
 
@@ -160,9 +164,26 @@ bool locateSite() {
     if (!hdrTransform.base) dl_iterate_phdr(findLibrary, &hdrTransform);
     if (!hdrTransform.base) return false;  // not loaded yet: search again later
     siteSearched = true;
+    if (device::detect() == device::Kind::Unknown) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "unknown device, library left as is");
+        return false;
+    }
+    if (const offsets::Hdrt *pinned = offsets::hdrt()) {
+        if (!hookguard::verify("natural eps (HDRTransformCamera)", hdrTransform.base, pinned->buildId, pinned->checks,
+                               pinned->checkCount)) {
+            return false;
+        }
+    }
     if (!findEpsSite(site)) {
         site = {};
         __android_log_print(ANDROID_LOG_ERROR, kTag, "eps instructions not found, library left as is");
+        return false;
+    }
+    if (const offsets::Hdrt *pinned = offsets::hdrt();
+        pinned && (reinterpret_cast<uintptr_t>(site.mov) - hdrTransform.base != pinned->epsMov ||
+                   reinterpret_cast<uintptr_t>(site.movk) - hdrTransform.base != pinned->epsMovk)) {
+        site = {};
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "eps pair is not at the verified offsets, library left as is");
         return false;
     }
     __android_log_print(ANDROID_LOG_INFO, kTag, "eps instructions at +0x%lx / +0x%lx (w%u)",

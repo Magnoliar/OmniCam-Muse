@@ -1,0 +1,50 @@
+
+ camera_unit_feature_config.proto"¢
+FeatureTable
+str_pool (	1
+camera_feature_table (2.CameraFeatureTable<
+camera_group_feature_table (2.CameraGroupFeatureTable
+version (	"Ü
+Feature
+feature_name_index (
+feature_key_name_index (!
+feature_value_range_index (#
+feature_default_Value_index (
+entry_type_index ( 
+feature_value_type_index (
+group_conflict (/
+conflict_map (2.Feature.ConflictMapEntryH
+ConflictMapEntry
+key (#
+value (2.ConflictFeatureList:8"B
+ConflictFeatureList+
+conflict_features (2.ConflictFeature"p
+ConflictFeature
+feature_name_index (
+feature_value_index ($
+feature_conflict_value_index ("8
+CameraTypeFeatureTable
+feature_list (2.Feature"]
+CameraTypeFeatureTableList?
+camera_type_feature_table_list (2.CameraTypeFeatureTable"¿
+ModeFeatureTableR
+camera_type_feature_tables (2..ModeFeatureTable.CameraTypeFeatureTablesEntryW
+CameraTypeFeatureTablesEntry
+key (&
+value (2.CameraTypeFeatureTable:8"Í
+ModeGroupFeatureTableW
+camera_type_feature_tables (23.ModeGroupFeatureTable.CameraTypeFeatureTablesEntry[
+CameraTypeFeatureTablesEntry
+key (*
+value (2.CameraTypeFeatureTableList:8"ª
+CameraFeatureTableG
+mode_feature_tables (2*.CameraFeatureTable.ModeFeatureTablesEntryK
+ModeFeatureTablesEntry
+key (	 
+value (2.ModeFeatureTable:8"É
+CameraGroupFeatureTableW
+mode_group_feature_tables (24.CameraGroupFeatureTable.ModeGroupFeatureTablesEntryU
+ModeGroupFeatureTablesEntry
+key (	%
+value (2.ModeGroupFeatureTable:8B7
+com.oplus.ocs.camera.configureBProtobufFeatureConfigbproto3

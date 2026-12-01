@@ -1,6 +1,6 @@
 // Normal-mode 25MP unlock, native half (switch and marker: Unlock25mp.java).
 //
-// The unlock is six ODM config files with relaxed gates (lux / ISO thresholds, thermal tables and the
+// The unlock is six ODM config files (per device: X9U lighthouse*, X10PM mars*) with relaxed gates (lux / ISO thresholds, thermal tables and the
 // decision tree). service.sh stages the relaxed copies under files/jiege/unlock25mp; while the marker
 // file "enabled" is there, reads of the stock paths are served from the staged copies.
 //
@@ -17,6 +17,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "device.h"
 #include "native_hooks.h"
 
 namespace {
@@ -24,13 +25,25 @@ namespace {
 constexpr char kOdmConfig[] = "/odm/etc/camera/config/";
 constexpr char kRoot[] = "/data/user/0/com.oplus.camera/files/jiege/unlock25mp/";
 constexpr char kMarker[] = "/data/user/0/com.oplus.camera/files/jiege/unlock25mp/enabled";
-constexpr const char *kNames[] = {
+// Per device: the sensor configs of the 25MP-capable rear cameras, then the decision tree and APS config.
+constexpr const char *kNamesX9u[] = {
     "lighthousemain",
     "lighthousewide",
     "lighthousetele",
     "lighthouseultratele",
     "oplus_camera_preview_decision_config.json",
     "oplus_camera_aps_config",
+    nullptr,
+};
+// X10PM (/odm/etc/camera/config): main, ultra wide, tele, tele + extender (marsfront is the front camera).
+constexpr const char *kNamesX10pm[] = {
+    "marsmain",
+    "marsuwide",
+    "marstele",
+    "marstele2",
+    "oplus_camera_preview_decision_config.json",
+    "oplus_camera_aps_config",
+    nullptr,
 };
 
 bool readable(const char *path) {
@@ -44,8 +57,9 @@ const char *unlock25mpRemapPath(const char *path, char *buf, size_t n) {
     if (std::strncmp(path, kOdmConfig, prefix) != 0) return nullptr;
     const char *name = path + prefix;
     bool known = false;
-    for (const char *candidate : kNames) {
-        if (std::strcmp(name, candidate) == 0) {
+    // Device properties are read from the mapped property area: no file access inside the path hooks.
+    for (const char *const *candidate = device::isX10pm() ? kNamesX10pm : kNamesX9u; *candidate; ++candidate) {
+        if (std::strcmp(name, *candidate) == 0) {
             known = true;
             break;
         }

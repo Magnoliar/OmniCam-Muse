@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
+import local.jiege.settings.DeviceProfile
 import local.jiege.settings.MasterLooks
 import local.jiege.settings.ModuleSettings
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -141,7 +142,9 @@ private const val PAGE_KEY_MODE = 2
 private const val PAGE_SOFT_LIGHT = 3
 private const val PAGE_LOG = 4
 private const val PAGE_XPAN_CLEAN = 5
-private val PAGE_TITLES = mapOf(PAGE_PRESETS to "预设管理", PAGE_KEY_MODE to "启动模式", PAGE_SOFT_LIGHT to "大师物理柔光", PAGE_LOG to "日志", PAGE_XPAN_CLEAN to "XPan 取景净化")
+private const val PAGE_X10_SWITCHES = 6
+private val PAGE_TITLES = mapOf(PAGE_PRESETS to "预设管理", PAGE_KEY_MODE to "启动模式", PAGE_SOFT_LIGHT to "大师物理柔光", PAGE_LOG to "日志", PAGE_XPAN_CLEAN to "XPan 取景净化",
+    PAGE_X10_SWITCHES to "功能开关")
 
 @Composable
 private fun SettingsScreen(store: SettingsStore) {
@@ -187,6 +190,7 @@ private fun SettingsScreen(store: SettingsStore) {
             page == PAGE_SOFT_LIGHT -> SoftLightScreen(padding, scroll, store)
             page == PAGE_LOG -> LogScreen(padding, scroll)
             page == PAGE_XPAN_CLEAN -> XpanCleanScreen(padding, scroll, store)
+            page == PAGE_X10_SWITCHES -> X10SwitchScreen(padding, scroll, store)
             tab == TAB_MASTER_COLOUR -> MasterLookScreen(padding, scroll, store)
             tab == TAB_MASTER_FILTER -> MasterFilterScreen(padding, scroll, store)
             else -> LazyColumn(
@@ -194,7 +198,10 @@ private fun SettingsScreen(store: SettingsStore) {
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
             ) {
                 when (tab) {
-                    TAB_HOME -> homeItems(cardModifier, onOpenLog = { page = PAGE_LOG })
+                    // Find X10 Pro Max: every feature has its own switch, all off by default (entry under the status card).
+                    TAB_HOME -> homeItems(cardModifier, onOpenLog = { page = PAGE_LOG }, extra = if (DeviceProfile.isX10pm()) {
+                        { x10SwitchEntry(store, cardModifier, onOpen = { page = PAGE_X10_SWITCHES }) }
+                    } else null)
                     TAB_SHOOT -> shootItems(store, cardModifier, onOpenSoftLight = { page = PAGE_SOFT_LIGHT }, onOpenXpanClean = { page = PAGE_XPAN_CLEAN })
                     else -> miscItems(store, cardModifier, onOpenPresets = { page = PAGE_PRESETS }, onOpenKeyModes = { page = PAGE_KEY_MODE })
                 }
@@ -228,12 +235,15 @@ private fun LazyListScope.shootItems(store: SettingsStore, cardModifier: Modifie
                 title = "哈苏超清滤镜与调色盘",
                 summary = "使用拍照模式的滤镜、调色盘和柔光，入口在取景框角落",
             )
-            SettingSwitch(
-                store = store,
-                key = ModuleSettings.HIGH_PIXEL_200M_NO_FACE,
-                title = "哈苏超清200MP解除人脸识别门禁",
-                summary = "画面里没有大人脸也走真 200M 读出。仍需 1.0×、光线充足、非 HDR",
-            )
+            // Not ported to the Find X10 Pro Max (no decision copy; the native side keeps the gate).
+            if (!DeviceProfile.isX10pm()) {
+                SettingSwitch(
+                    store = store,
+                    key = ModuleSettings.HIGH_PIXEL_200M_NO_FACE,
+                    title = "哈苏超清200MP解除人脸识别门禁",
+                    summary = "画面里没有大人脸也走真 200M 读出。仍需 1.0×、光线充足、非 HDR",
+                )
+            }
         }
     }
     item(key = "pop") {

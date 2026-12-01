@@ -5,6 +5,7 @@ import de.robv.android.xposed.XposedHelpers;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import local.jiege.hook.common.ApsKeys;
 import local.jiege.hook.common.Log;
 
 /**
@@ -29,8 +30,7 @@ public final class TiltShiftCapture {
     private static void hookCaptureList(ClassLoader classLoader) {
         Class<?> processor = XposedHelpers.findClass(SDK + "consumer.ApsProcessor", classLoader);
         Class<?> tagClass = XposedHelpers.findClass(SDK + "common.util.CameraRequestTag", classLoader);
-        final Object algorithmKey = XposedHelpers.getStaticObjectField(
-            XposedHelpers.findClass(SDK + "common.util.ParameterKeys", classLoader), "KEY_CAPTURE_ALGO_LIST");
+        final Object algorithmKey = ApsKeys.captureAlgoList(classLoader);
         XposedHelpers.findAndHookMethod(processor, "createMetaItemInfo", tagClass, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (param.hasThrowable()) return;

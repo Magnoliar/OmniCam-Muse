@@ -55,6 +55,41 @@ public final class MasterColor {
     private static final long SETTING_INTERVAL_MS = 1000;
 
     private static final CaptureResult.Key<Integer> AWB_CCT = key("org.quic.camera2.statsconfigs.AWBFrameControlCCT", Integer.class);
+    // MediaTek (X10PM) has no Qualcomm stats vendor tags. Candidates the 7.013 camera / unit SDK name (za.u key table,
+    // SDK strings); tried in order when the Qualcomm tag gives nothing. Which one the MTK HAL fills is unverified:
+    // the log line "preview CCT from <key>" names the one used.
+    private static final String[] CCT_FALLBACK_KEYS = {
+        "com.oplus.awb.colorsensor.CCT", "com.oplus.pf.colortemperature", "com.qti.stats.awbwrapper.AWBCCT",
+    };
+    private static volatile String cctKeyLogged;
+
+    /** The AWB colour temperature of a preview result: the Qualcomm tag, else the first fallback key that holds a number. */
+    private static Integer previewCct(Object metadata) {
+        try {
+            Integer value = read(metadata, AWB_CCT);
+            if (value != null) return value;
+        } catch (Throwable ignored) {
+            // tag not defined on this HAL
+        }
+        for (String name : CCT_FALLBACK_KEYS) {
+            for (Class<?> type : new Class<?>[] {Integer.class, Float.class, int[].class, float[].class}) {
+                try {
+                    Object value = read(metadata, key(name, type));
+                    Integer cct = null;
+                    if (value instanceof Integer) cct = (Integer) value;
+                    else if (value instanceof Float) cct = Math.round((Float) value);
+                    else if (value instanceof int[] && ((int[]) value).length > 0) cct = ((int[]) value)[0];
+                    else if (value instanceof float[] && ((float[]) value).length > 0) cct = Math.round(((float[]) value)[0]);
+                    if (cct == null) continue;
+                    if (!name.equals(cctKeyLogged)) { cctKeyLogged = name; Log.i(TAG, "preview CCT from " + name + " (" + type.getSimpleName() + ")"); }
+                    return cct;
+                } catch (Throwable ignored) {
+                    // not this key / type
+                }
+            }
+        }
+        return null;
+    }
 
     private static volatile boolean enabled = true;
     private static volatile String look;
@@ -196,7 +231,7 @@ public final class MasterColor {
                 String dir = master && enabled ? previewDir : null;
                 // Entering / leaving master or a new look table invalidates the cached LUT (index -1).
                 if (master != wasMaster || (master && !String.valueOf(dir).equals(String.valueOf(loadedDir)))) {
-                    symbols.set("Lut3d.index", param.thisObject, -1);
+                    symbols.setAll("Lut3d.index", param.thisObject, -1);
                 }
                 if (master) loadedDir = dir;
                 liveDir.set(dir);
@@ -281,7 +316,7 @@ public final class MasterColor {
         String wanted = enabled ? dir : null;
         if (String.valueOf(wanted).equals(String.valueOf(loadedDir))) return;
         Symbols symbols = Symbols.get();
-        symbols.set("Lut3d.index", lut, -1);
+        symbols.setAll("Lut3d.index", lut, -1);
         symbols.call("Lut3d.load", lut, args);
     }
 
@@ -336,6 +371,13 @@ public final class MasterColor {
     // of a physical rear camera selects its colour calibration; within 25 % of a listed focal length.
     private static final String[] LENS_NAMES = {"uw14", "main23", "tele70", "tele230"};
     private static final double[] LENS_FOCALS = {14, 23, 70, 230};
+    // Find X10 Pro Max rear cameras (ids 3 UW 13 mm, 2 main 24 mm, 4 tele 70 mm, 6 tele + converter 230 mm). Its own
+    // calibration is optional (files/jiege/mastercolor/x10pm/scene.bin, these lens names); without it the native side
+    // uses the matrix front stage for every rear lens and only accepts the lens name "matrix" (master_core kMatrixLens).
+    private static final String[] X10PM_LENS_NAMES = {"uw13", "main24", "tele70", "tele230"};
+    private static final double[] X10PM_LENS_FOCALS = {13, 24, 70, 230};
+    private static final String X10PM_SCENE = "/data/user/0/com.oplus.camera/files/jiege/mastercolor/x10pm/scene.bin";
+    private static final String MATRIX_LENS = "matrix";
 
     private static String lens(String id) {
         String cached = lenses.get(id);
@@ -359,15 +401,22 @@ public final class MasterColor {
             if (!c.getPhysicalCameraIds().isEmpty() || facing == null || facing != CameraCharacteristics.LENS_FACING_BACK
                 || focals == null || focals.length == 0 || size == null || focals[0] <= 0) return null;
             double equivalent = focals[0] * 43.2666 / Math.hypot(size.getWidth(), size.getHeight());
+            boolean x10pm = local.jiege.settings.DeviceProfile.isX10pm();
+            if (x10pm && !new java.io.File(X10PM_SCENE).isFile()) {
+                lenses.put(id, MATRIX_LENS);
+                return MATRIX_LENS;
+            }
+            String[] names = x10pm ? X10PM_LENS_NAMES : LENS_NAMES;
+            double[] focalList = x10pm ? X10PM_LENS_FOCALS : LENS_FOCALS;
             int best = -1;
             double bestError = Math.log(1.25);
-            for (int i = 0; i < LENS_FOCALS.length; ++i) {
-                double error = Math.abs(Math.log(equivalent / LENS_FOCALS[i]));
+            for (int i = 0; i < focalList.length; ++i) {
+                double error = Math.abs(Math.log(equivalent / focalList[i]));
                 if (error <= bestError) { bestError = error; best = i; }
             }
             if (best < 0) return null;
-            lenses.put(id, LENS_NAMES[best]);
-            return LENS_NAMES[best];
+            lenses.put(id, names[best]);
+            return names[best];
         } catch (Throwable error) {
             Log.e(TAG, "lens " + id, error);
             return null;
@@ -406,7 +455,7 @@ public final class MasterColor {
         }
         previewResultAt = now;
         String lens = lens(id);
-        Integer cct = (Integer) read(metadata, AWB_CCT);
+        Integer cct = previewCct(metadata);
         float[] ccm = matrix((ColorSpaceTransform) read(metadata, CaptureResult.COLOR_CORRECTION_TRANSFORM));
         if (lens == null || cct == null || cct < 1500 || cct > 20000 || ccm == null) {
             clearPreview("preview: incomplete colour metadata for camera " + id); return;

@@ -7,6 +7,7 @@
 #include <android/log.h>
 
 #include "native_hooks.h"
+#include "x10pm_gates.h"
 
 // POP port, native half: the POP retro settings and Meishe LUTs are staged by service.sh under
 // the camera's private files. Reads of the ODM paths are redirected there when a staged copy
@@ -48,27 +49,40 @@ static const char *remap(const char *path, char *buf, size_t n) {
     // Master colour live directories (master_color.cpp): bake a preview table on first read, then
     // serve LMTLut1..9 as LMTLut0 (unless the directory has its own) and every other name from the stock
     // ODM lmt directory.
-    masterColorPreparePath(path);
-    if (const char *mapped = masterColorRemapPath(path, buf, n)) {
-        return mapped;
+    // Find X10 Pro Max: every redirect only with its switch (x10pm_gates.h); X9U: all open.
+    if (x10gates::on(x10gates::MasterColor)) masterColorPreparePath(path);
+    // masterColorRemapPath also serves the X10PM GR LMT tree.
+    if (x10gates::on(x10gates::MasterColor) || x10gates::on(x10gates::Gr)) {
+        if (const char *mapped = masterColorRemapPath(path, buf, n)) {
+            return mapped;
+        }
     }
-    if (const char *mapped = naturalRemapPath(path, buf, n)) {
-        return mapped;
+    if (x10gates::on(x10gates::Natural)) {
+        if (const char *mapped = naturalRemapPath(path, buf, n)) {
+            return mapped;
+        }
     }
     if (const char *mapped = face200mRemapPath(path, buf, n)) {
         return mapped;
     }
-    if (const char *mapped = unlock25mpRemapPath(path, buf, n)) {
-        return mapped;
+    if (x10gates::on(x10gates::Unlock25mp)) {
+        if (const char *mapped = unlock25mpRemapPath(path, buf, n)) {
+            return mapped;
+        }
     }
-    if (std::strncmp(path, kOdmRetro, sizeof(kOdmRetro) - 1) == 0) {
+    bool luts = x10gates::on(x10gates::Pop) || x10gates::on(x10gates::Gr) || x10gates::on(x10gates::Filters)
+                || x10gates::on(x10gates::MasterFilter);
+    if (!x10gates::on(x10gates::Pop) && !luts) {
+        return path;
+    }
+    if (x10gates::on(x10gates::Pop) && std::strncmp(path, kOdmRetro, sizeof(kOdmRetro) - 1) == 0) {
         std::snprintf(buf, n, "%s%s", kAppRetro, path + sizeof(kOdmRetro) - 1);
         if (destExists(buf)) {
             return buf;
         }
         return path;
     }
-    if (std::strncmp(path, kOdmLut, sizeof(kOdmLut) - 1) == 0) {
+    if (luts && std::strncmp(path, kOdmLut, sizeof(kOdmLut) - 1) == 0) {
         std::snprintf(buf, n, "%s%s", kAppLut, path + sizeof(kOdmLut) - 1);
         if (destExists(buf)) {
             return buf;

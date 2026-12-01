@@ -1,4 +1,5 @@
 #include "capture_dump.h"
+#include "nat2_hooks.h"
 
 #include <android/log.h>
 #include <atomic>
@@ -58,7 +59,9 @@ void onLibraryLoadedForCaptureDump(HookFunction hook, const char *name, void *ha
     static bool hybrid = false;
     if (!hybrid && strstr(name, "libOPAlgoCamHybridRaw.so")) {
         hybrid = true;
-        installCcmDump(hook, handle);
+        // RAW and ccmVec dumps call the OpenCL table slots and CLEngine fields directly.
+        if (nat2::allow("MuseCaptureDump", "HybridRaw CLApi slots and CLEngine layout", nat2::verifyClApi(handle)))
+            installCcmDump(hook, handle);
     }
     installHdrtDump(hook, name, handle);
 }

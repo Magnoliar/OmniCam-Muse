@@ -137,6 +137,11 @@ public final class Symbols {
         field(fieldId).set(target, value);
     }
 
+    /** Sets every field of a (multi) field symbol, e.g. both cached LUT indices of Lut3d.index. */
+    public void setAll(String fieldId, Object target, Object value) throws IllegalAccessException {
+        for (Object field : all(fieldId)) ((Field) field).set(target, value);
+    }
+
     /** Invokes a method symbol (virtually, so subclasses' overrides run); rethrows the method's own exception. */
     public Object call(String methodId, Object target, Object... args) throws Throwable {
         try {

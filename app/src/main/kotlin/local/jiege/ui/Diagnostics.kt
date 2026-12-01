@@ -14,6 +14,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import local.jiege.settings.DeviceProfile
 import local.jiege.settings.DiagnosticsContract
 import local.jiege.settings.MasterFilterContract
 import local.jiege.settings.ModuleSettings
@@ -60,7 +61,8 @@ internal class InjectionState(val checks: List<Check>, val health: Health) {
             val lsposed = MasterFilters.visibleToCamera(context)
             checks += Check("LSPosed", lsposed, if (lsposed) "模块已激活" else "模块未激活，在 LSPosed 中启用并勾选相机、相册、系统框架")
             val mounted = moduleMounted()
-            checks += Check("KSU 模块", mounted, if (mounted) "相机库已挂载" else "相机库未挂载，确认 KSU 模块已启用并重启手机")
+            val x10pm = DeviceProfile.isX10pm()
+            checks += Check("KSU 模块", mounted, if (mounted) (if (x10pm) "Find X10 Pro Max：相机库已挂载（x10pm/lib64）" else "相机库已挂载") else (if (x10pm) "Find X10 Pro Max：相机库未挂载（原厂 libAlgoInterface 版本不符、已禁用或 KSU 模块未启用），查看模块日志后重启手机" else "相机库未挂载，确认 KSU 模块已启用并重启手机"))
             val updated = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
             // A process still running hooks from the previous module APK only needs a restart.
             var stale = 0

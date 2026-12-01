@@ -1,4 +1,5 @@
 #include "capture_dump.h"
+#include "device.h"
 #include <android/log.h>
 #include <algorithm>
 #include <cstdint>
@@ -16,6 +17,15 @@ template <typename T> T field(const void *base, size_t offset) {
 template <typename T> T arg(const CaptureKernelArgs &args, unsigned index) {
     return field<T>(args.begin[index].value, 0);
 }
+// pickframe_rawtorgb_com (same on PMA110 and PMX110): rawImageIn, gray, grayAlign, rgb, gammatable, srcStride,
+// isPackraw, bayerPattern, zoomMode, is200M, ushort blackLevel, adrcGain, ushort shiftNum, imageBitDepth, ...
+bool argumentSizesMatch(const CaptureKernelArgs &args) {
+    static constexpr struct { unsigned index; size_t size; } kSizes[] = {
+        {0, sizeof(void *)}, {5, 4}, {6, 4}, {7, 4}, {8, 4}, {9, 4}, {10, 2}, {11, 4}, {12, 2}, {13, 4}};
+    for (auto s : kSizes)
+        if (args.begin[s.index].size != s.size || !args.begin[s.index].value) return false;
+    return true;
+}
 }
 
 // Preserve the sensor buffer read by PickFrame, before unpack/repack, JDD and RGB fusion.
@@ -23,6 +33,11 @@ void captureRawKernel(void *engine, const CaptureKernelArgs &args, unsigned dim,
     if (args.end - args.begin != 20 || dim != 2) {
         __android_log_print(ANDROID_LOG_ERROR, "MuseRawDump", "unexpected PickFrame arguments");
         return;
+    }
+    if (!argumentSizesMatch(args)) {
+        // X9U: logged only, as before the port; elsewhere the dump is skipped.
+        __android_log_print(ANDROID_LOG_ERROR, "MuseRawDump", "PickFrame argument sizes differ%s", device::isX9u() ? "" : ", skipped");
+        if (!device::isX9u()) return;
     }
     const void *table = field<void *>(field<void *>(engine, 0x38), 8);
     auto info = field<int (*)(void *, unsigned, size_t, void *, size_t *)>(table, 0x80);

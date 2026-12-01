@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "device.h"
 #include "native_hooks.h"
 
 namespace {
@@ -32,6 +33,9 @@ bool readable(const char *path) {
 }  // namespace
 
 const char *face200mRemapPath(const char *path, char *buf, size_t n) {
+    // X10PM: the decision tree has no HP_200M node (200MP runs through TurboRaw HEX_200M), so there is no
+    // big-face gate to lift; the switch stays off there whatever is staged.
+    if (device::isX10pm()) return nullptr;
     if (std::strcmp(path, kDecision) != 0 || !readable(kMarker)) return nullptr;
     std::snprintf(buf, n, "%s", readable(kUnlock25mpMarker) ? kUnlock25mp : kBase);
     return readable(buf) ? buf : nullptr;

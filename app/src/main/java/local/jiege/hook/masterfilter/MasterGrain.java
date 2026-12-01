@@ -26,6 +26,7 @@ import java.util.Map;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
+import local.jiege.hook.common.ApsKeys;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
 import local.jiege.hook.common.Symbols;
@@ -278,7 +279,7 @@ final class MasterGrain {
 
     private static void hookStandardCapture(final Symbols symbols, ClassLoader classLoader) {
         final Class<?> keyClass = XposedHelpers.findClass(SDK + "common.util.ParameterKeys", classLoader);
-        final Object algorithmKey = XposedHelpers.getStaticObjectField(keyClass, "KEY_CAPTURE_ALGO_LIST");
+        final Object algorithmKey = ApsKeys.captureAlgoList(classLoader);
         final Object filterTypeKey = XposedHelpers.getStaticObjectField(keyClass, "KEY_FILTER_TYPE");
         XposedHelpers.findAndHookMethod(SDK + "consumer.ApsProcessor", classLoader, "createMetaItemInfo",
             SDK + "common.util.CameraRequestTag", new XC_MethodHook() {

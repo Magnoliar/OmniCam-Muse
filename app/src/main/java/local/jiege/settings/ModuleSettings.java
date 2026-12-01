@@ -130,6 +130,37 @@ public final class ModuleSettings {
     public static final int FILTER_PANEL_SWIPE_UP = 1;
     public static final int FILTER_PANEL_LONG_PRESS = 2;
 
+    /**
+     * Find X10 Pro Max feature switches (X10Switches): every feature that is new against the stock camera has its
+     * own switch, off by default, so a fresh install is the stock camera and one broken feature never blocks the
+     * others. Ignored on the Find X9 Ultra (every feature as before).
+     */
+    public static final String X10_POP = "x10_pop";
+    public static final String X10_TILT = "x10_tilt";
+    public static final String X10_GR = "x10_gr";
+    public static final String X10_FOOD = "x10_food";
+    public static final String X10_PORTRAIT6X = "x10_portrait6x";
+    public static final String X10_UNLOCK25MP = "x10_unlock25mp";
+    public static final String X10_FILTERS = "x10_filters";
+    public static final String X10_FILTER_PANEL = "x10_filter_panel";
+    public static final String X10_MASTER_FILTER = "x10_master_filter";
+    public static final String X10_MASTER_GRAIN = "x10_master_grain";
+    public static final String X10_MASTER_COLOR = "x10_master_color";
+    public static final String X10_MASTER_LUT = "x10_master_lut";
+    public static final String X10_HIGH_PIXEL = "x10_high_pixel";
+    public static final String X10_NATURAL = "x10_natural";
+    public static final String X10_SOFT_LIGHT = "x10_soft_light";
+    public static final String X10_VIDEO_FILTER = "x10_video_filter";
+    public static final String X10_SHUTTER = "x10_shutter";
+    public static final String X10_MODE_STATE = "x10_mode_state";
+    public static final String X10_KEY_LAUNCH = "x10_key_launch";
+    public static final String X10_WATERMARK = "x10_watermark";
+    public static final String X10_XPAN = "x10_xpan";
+    public static final String X10_GALLERY_PALETTE = "x10_gallery_palette";
+    public static final String X10_GALLERY_WATERMARK = "x10_gallery_watermark";
+    public static final String X10_GALLERY_ADDRESS = "x10_gallery_address";
+    public static final String X10_DIAG = "x10_diag";
+
     private ModuleSettings() {}
 
     public static String defaultString(String key) {
@@ -184,6 +215,11 @@ public final class ModuleSettings {
             case XPAN_CLEAN_ANIMATION:
             case HIGH_PIXEL_200M_NO_FACE:
                 return false;
+            default:
+                if (key.startsWith("x10_") && X10Switches.find(key) != null) return false;  // X10PM switches: all off
+                break;
+        }
+        switch (key) {
             case POP_HIGH_PIXEL:
             case UNLOCK_25MP:
             case HIGH_PIXEL_EFFECTS:

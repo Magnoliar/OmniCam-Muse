@@ -14,7 +14,12 @@ enum class Path : int { Main = 0, Thumbnail = 1, Preview = 2 };
 
 // Scene front stage (scene.bin): the Adobe Standard profile of a rear lens. `equivalentFocal` is the
 // 35 mm equivalent focal length of the physical camera; false when no lens is within 25 %.
+// Without scene.bin (matrix fallback, X10PM until it has its own lens calibration) every rear lens gets
+// kMatrixLens: post-CCM linear sRGB D65 -> Bradford -> ProPhoto D50, no HueSatMap.
 bool sceneLensFor(double equivalentFocal, std::string &lens);
+constexpr char kMatrixLens[] = "matrix";
+// True when the front stage comes from scene.bin; false when the matrix fallback is in use.
+bool sceneProfiles();
 
 // Everything a bake depends on. Two frames with equal keys share one baked table.
 struct Key {
@@ -41,18 +46,23 @@ struct Key {
     std::string name() const;        // stable directory name
 };
 
-// Loads hncs_engine.bin (format 4) and scene.bin next to it; false if either is missing or malformed. Look files are read from
-// looks/ next to it on first use.
-bool loadEngine(const std::string &path, std::string *error);
+// Loads hncs_engine.bin (format 4) and sceneDir/scene.bin (sceneDir empty = next to the engine); false if either is missing
+// or malformed, except that with matrixFallback a missing scene.bin selects the matrix front stage. Look files are read
+// from looks/ next to the engine on first use.
+bool loadEngine(const std::string &path, std::string *error, const std::string &sceneDir = std::string(),
+                bool matrixFallback = false);
 bool engineReady();
 
 constexpr int kLutSize = 64;
 // Planes R, G, B, each [B][G][R] with R fastest (BasicTone / CombineLut LMTLut layout).
 bool bake(const Key &key, std::vector<float> &lut, int threads);
 
-constexpr int kStockTables = 6;   // LMTLut0..5: the stock master LMT interpolates them by scene level
+// Stock master LMT table count: X9U LMTLut0..5 (6, the default), X10PM LMTPhotoLut0..3 (4, TriggerBIN 2 lux x 2 CCT,
+// identical to its LMTLut0..3). The stock master LMT interpolates them by scene level. Set once by the device glue.
+int stockTables();
+void setStockTables(int count);
 
-// The look's tables: one baked table, or kStockTables slot tables for a look that keeps the stock
+// The look's tables: one baked table, or stockTables() slot tables for a look that keeps the stock
 // per-frame selection (x8u: another model's stock master LMTs).
 bool lookTables(const Key &key, std::vector<std::vector<float>> &tables, int threads);
 

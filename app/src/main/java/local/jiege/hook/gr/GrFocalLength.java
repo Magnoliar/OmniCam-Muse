@@ -120,7 +120,8 @@ final class GrFocalLength {
             XposedBridge.hookMethod(symbols.method("Zoom.drawIcon"), dropLabelCache);
         });
         // fadeLabels() fades the labels out; in GR the labels stay.
-        // Zoom.fadeLabels is anchored by name; ZoomBase.fadeLabels confirms it overrides the base class.
+        // Zoom.fadeLabels = the no-arg ZoomSeekBar method that runs ZoomBase.labelAnim (AnimatorSet + delayed hide message);
+        // ZoomBase.fadeLabels confirms it overrides the base class.
         Log.guard(TAG, "zoom label fade", () -> XposedBridge.hookMethod(symbols.has("ZoomBase.fadeLabels") ? symbols.method("Zoom.fadeLabels") : null, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (isMillimetreBar(symbols, param.thisObject)) param.setResult(null);

@@ -770,6 +770,8 @@ struct SceneLens {
     std::vector<float> hs1, hs2;          // HueSatMap 1 / 2, [hue][sat][3]
 };
 std::vector<SceneLens> sceneLenses;
+bool matrixFront = false;   // no scene.bin: matrix front stage for every rear lens
+std::atomic<int> stockTableCount{6};
 
 bool loadScene(const std::string &path, std::string *error) {
     FILE *file = std::fopen(path.c_str(), "rb");
@@ -821,6 +823,16 @@ struct FrontStage {
 };
 
 bool makeFrontStage(const std::string &lens, const std::array<float, 9> &ccmF, int cct, FrontStage &fs) {
+    if (matrixFront) {
+        // Post-CCM linear RGB is taken as sRGB / BT.709 primaries, D65 white; Bradford to the ProPhoto D50 white.
+        static const Mat3 kSrgbToXyz = {0.4123908, 0.3575843, 0.1804808, 0.2126390, 0.7151687, 0.0721923,
+                                        0.0193308, 0.1191948, 0.9505322};
+        if (lens != kMatrixLens || cct < 1500 || cct > 20000) return false;
+        fs.toProPhoto = mul(mul(inv(kProPhotoToXyz), cat(kD65, kD50)), kSrgbToXyz);
+        fs.table.clear();
+        fs.hue = fs.sat = 0;
+        return true;
+    }
     const SceneLens *l = nullptr;
     for (const SceneLens &candidate : sceneLenses)
         if (candidate.name == lens) l = &candidate;
@@ -844,6 +856,7 @@ bool makeFrontStage(const std::string &lens, const std::array<float, 9> &ccmF, i
 Vec3 frontStage(const FrontStage &fs, const Vec3 &linear) {
     Vec3 pp = xform(fs.toProPhoto, linear);
     for (double &v : pp) v = std::max(v, 0.0);
+    if (fs.table.empty()) return pp;   // matrix front stage: no HueSatMap
     double hsv[3];
     dcpRgbToHsv(pp, hsv);
     const double lookup[3] = {hsv[0], hsv[1], 0.0};
@@ -856,7 +869,24 @@ Vec3 frontStage(const FrontStage &fs, const Vec3 &linear) {
 
 }  // namespace
 
+bool sceneProfiles() {
+    return !matrixFront;
+}
+
+int stockTables() {
+    return stockTableCount.load();
+}
+
+void setStockTables(int count) {
+    if (count >= 1 && count <= 16) stockTableCount.store(count);
+}
+
 bool sceneLensFor(double equivalentFocal, std::string &lens) {
+    if (matrixFront) {
+        if (!(equivalentFocal > 0)) return false;
+        lens = kMatrixLens;
+        return true;
+    }
     const SceneLens *best = nullptr;
     double bestError = 1e9;
     for (const SceneLens &l : sceneLenses) {
@@ -885,7 +915,7 @@ std::string Key::name() const {
     return buf;
 }
 
-bool loadEngine(const std::string &path, std::string *error) {
+bool loadEngine(const std::string &path, std::string *error, const std::string &sceneDir, bool matrixFallback) {
     std::lock_guard<std::mutex> lock(engineMutex);
     if (engineOk) return true;
     FILE *file = std::fopen(path.c_str(), "rb");
@@ -938,7 +968,17 @@ bool loadEngine(const std::string &path, std::string *error) {
     }
     size_t slash = path.rfind('/');
     std::string dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash);
-    if (!loadScene(dir + "/scene.bin", error)) return false;
+    const std::string scenePath = (sceneDir.empty() ? dir : sceneDir) + "/scene.bin";
+    FILE *scene = std::fopen(scenePath.c_str(), "rb");
+    if (scene) std::fclose(scene);
+    if (!scene && matrixFallback) {
+        sceneLenses.clear();
+        matrixFront = true;
+    } else if (!loadScene(scenePath, error)) {
+        return false;
+    } else {
+        matrixFront = false;
+    }
     engineData = std::move(d);
     engineOk = true;
     engineDir = dir;
@@ -977,7 +1017,13 @@ static bool x8uSlots(std::vector<std::vector<float>> &tables) {
     std::vector<std::vector<float>> x8(4);
     for (int i = 0; i < 4; i++)
         if (!loadRawLmt(engineDir + "/looks/x8u/LMTLut" + std::to_string(i), x8[i])) return false;
-    tables.assign(kStockTables, {});
+    if (stockTables() == 4) {
+        // X10PM: the same TriggerBIN as X8U (2 lux x 2 CCT), so its four tables map 1:1.
+        tables = std::move(x8);
+        return true;
+    }
+    if (stockTables() != 6) return false;
+    tables.assign(6, {});
     for (int entry = 0; entry < 2; entry++) {
         const std::vector<float> &cool = x8[2 * entry], &warm = x8[2 * entry + 1];
         tables[3 * entry] = cool;
@@ -1144,7 +1190,7 @@ bool blendWithStock(const Key &key, const std::vector<std::vector<float>> &looks
     constexpr int n = kLutSize;
     constexpr size_t nodes = size_t(n) * n * n;
     constexpr double kFloor = 1e-5;
-    if (!engineReady() || (looks.size() != 1 && looks.size() != size_t(kStockTables))) return false;
+    if (!engineReady() || (looks.size() != 1 && looks.size() != size_t(stockTables()))) return false;
     for (const auto &look : looks)
         if (look.size() != 3 * nodes) return false;
     const double wt = std::min(std::max(double(key.toneWeight), 0.0), 1.0);
@@ -1154,8 +1200,9 @@ bool blendWithStock(const Key &key, const std::vector<std::vector<float>> &looks
         tables = looks;
         return true;
     }
-    std::vector<std::vector<float>> stock(kStockTables);
-    for (int i = 0; i < kStockTables; i++)
+    const int stockCount = stockTables();
+    std::vector<std::vector<float>> stock(stockCount);
+    for (int i = 0; i < stockCount; i++)
         if (!readTable(stockDir + "/LMTLut" + std::to_string(i), stock[i])) return false;
     if (wt <= 0 && wc <= 0) {
         tables = std::move(stock);
@@ -1194,9 +1241,9 @@ bool blendWithStock(const Key &key, const std::vector<std::vector<float>> &looks
     };
     if (looks.size() == 1) prepareLook(looks[0]);
 
-    tables.assign(kStockTables, std::vector<float>(3 * nodes));
+    tables.assign(stockCount, std::vector<float>(3 * nodes));
     threads = std::max(1, std::min(threads, 8));
-    for (int t = 0; t < kStockTables; t++) {
+    for (int t = 0; t < stockCount; t++) {
         if (looks.size() > 1) prepareLook(looks[t]);
         std::vector<float> eStock(3 * nodes);
         for (size_t i = 0; i < 3 * nodes; i++) eStock[i] = float(hlgInverse(stock[t][i]));

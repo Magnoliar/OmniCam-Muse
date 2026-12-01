@@ -16,7 +16,7 @@
 //   f_px = focal_35mm / 43.267 * diagonal_px
 // The HLG signal is the master LMT output, so it is decoded to scene light through the master
 // pipeline's neutral tone curve (soft_light_curve.h, tools/softlight/gen_curve.py: builtin gamma
-// then the stock LMT grey axis, per channel) and encoded back through the same curve after the
+// then the stock LMT grey axis, per channel; per device, X9U LMTLut0-5 / X10PM LMTLut0-3) and encoded back through the same curve after the
 // scatter; light above the sensor clip goes through a soft shoulder on the peak channel, channels
 // scaled together so a halo keeps the hue of its source. A source clipped in the Hybrid Raw is
 // brighter than recorded (a desk lamp in RAWMax: at least 1.8 times the white level, from its
@@ -49,6 +49,8 @@
 #include <thread>
 #include <vector>
 
+#include "device.h"
+#include "nat2_hooks.h"
 #include "native_hooks.h"
 #include "soft_light_curve.h"
 #include "soft_light_weights.h"
@@ -153,22 +155,23 @@ inline float tableAt(const float *t, float pos) {
 
 inline float decode(float v, Transfer tr) {
     v = std::clamp(v, 0.0f, 1.0f);
-    if (tr == kHlg) return tableAt(kSoftHlgToScene, v * (kSoftCurveN - 1));
+    if (tr == kHlg) return tableAt(softCurve().hlgToScene, v * (kSoftCurveN - 1));
     return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
 }
 
 inline float encode(float e, Transfer tr) {
     if (tr == kHlg) {
-        float lo = std::exp2(kSoftLog2SceneMin);
-        if (e <= lo) return std::max(e, 0.0f) / lo * kSoftSceneToHlg[0];
-        float pos = (std::log2(e) - kSoftLog2SceneMin) / (kSoftLog2SceneMax - kSoftLog2SceneMin) * (kSoftCurveN - 1);
-        return tableAt(kSoftSceneToHlg, pos);
+        const SoftCurve &curve = softCurve();
+        float lo = std::exp2(curve.log2SceneMin);
+        if (e <= lo) return std::max(e, 0.0f) / lo * curve.sceneToHlg[0];
+        float pos = (std::log2(e) - curve.log2SceneMin) / (curve.log2SceneMax - curve.log2SceneMin) * (kSoftCurveN - 1);
+        return tableAt(curve.sceneToHlg, pos);
     }
     e = std::clamp(e, 0.0f, 1.0f);
     return e <= 0.0031308f ? 12.92f * e : 1.055f * std::pow(e, 1.0f / 2.4f) - 0.055f;
 }
 
-inline float topOf(Transfer tr) { return tr == kHlg ? kSoftSceneMax : 1.0f; }
+inline float topOf(Transfer tr) { return tr == kHlg ? softCurve().sceneMax : 1.0f; }
 
 inline void shoulder(float rgb[3], float top) {
     float peak = std::max(rgb[0], std::max(rgb[1], rgb[2]));
@@ -754,8 +757,9 @@ void scatterTexture(GLuint outTex, int w, int h, const SoftFilter &filter, Trans
         p.composite = program(kComposite);
         glGenVertexArrays(1, &p.vao);
         glGenFramebuffers(1, &p.fbo);
-        std::vector<float> rows(kSoftHlgToScene, kSoftHlgToScene + kSoftCurveN);
-        rows.insert(rows.end(), kSoftSceneToHlg, kSoftSceneToHlg + kSoftCurveN);
+        const SoftCurve &curve = softCurve();
+        std::vector<float> rows(curve.hlgToScene, curve.hlgToScene + kSoftCurveN);
+        rows.insert(rows.end(), curve.sceneToHlg, curve.sceneToHlg + kSoftCurveN);
         glGenTextures(1, &p.curve);
         glBindTexture(GL_TEXTURE_2D, p.curve);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, kSoftCurveN, 2);
@@ -784,7 +788,7 @@ void scatterTexture(GLuint outTex, int w, int h, const SoftFilter &filter, Trans
     glUniform1i(glGetUniformLocation(p.linearize, "uHlg"), hlg);
     glUniform1i(glGetUniformLocation(p.linearize, "uSrc"), 0);
     glUniform1i(glGetUniformLocation(p.linearize, "uCurve"), 2);
-    glUniform3f(glGetUniformLocation(p.linearize, "uCurveLimits"), kSoftLog2SceneMin, kSoftLog2SceneMax, kSoftSceneToHlg[0]);
+    glUniform3f(glGetUniformLocation(p.linearize, "uCurveLimits"), softCurve().log2SceneMin, softCurve().log2SceneMax, softCurve().sceneToHlg[0]);
     bindTex(2, p.curve);
     bindTex(0, outTex);
     drawInto(p, p.l0.tex, w, h);
@@ -827,7 +831,7 @@ void scatterTexture(GLuint outTex, int w, int h, const SoftFilter &filter, Trans
     glUniform1f(glGetUniformLocation(p.composite, "uShoulder"), kShoulder * topOf(tr));
     glUniform1f(glGetUniformLocation(p.composite, "uTop"), topOf(tr));
     glUniform1i(glGetUniformLocation(p.composite, "uCurve"), 2);
-    glUniform3f(glGetUniformLocation(p.composite, "uCurveLimits"), kSoftLog2SceneMin, kSoftLog2SceneMax, kSoftSceneToHlg[0]);
+    glUniform3f(glGetUniformLocation(p.composite, "uCurveLimits"), softCurve().log2SceneMin, softCurve().log2SceneMax, softCurve().sceneToHlg[0]);
     float gain = sourceGain(filter);
     int gateLevel = sourceLevel(filter, std::hypot(float(w), float(h)), built);
     glUniform1i(glGetUniformLocation(p.composite, "uGate"), 3);
@@ -914,31 +918,71 @@ int hookHardwareBuffer(void *core, void *effect, const HardwareBufferInfo *in, u
 // the scales the soft light lowers. With 关闭对比度增强 on and a replaced soft light the fused image is the tone-curve
 // rendition itself, so the main image renders as the preview does.
 //
-// static odtFusionPro(CLBuffer &bright, CLBuffer &dark, CLBuffer &out, bool, bool): bright feeds
-// buildPyramid, dark buildPyramidLaplacian.
+// X9U: static odtFusionPro(CLBuffer &bright, CLBuffer &dark, CLBuffer &out, bool, bool): bright feeds
+// buildPyramid, dark buildPyramidLaplacian. Replaced by out = bright.
+//
+// X10PM (HDRTransform Camera and Quick, both 0x2e3b50, only caller TmcDownTransformPro::process 0x2ddd30
+// from processMasterV2): odtFusionPro(sdrTone, sdrCovert, out, scratch, sdrToneNew, bool, bool). The stock
+// code first copies sdrTone into scratch, fuses, then writes out = mix(scratch, fused, clamp((w - 0.4) * 3.318, 0, 1))
+// with w from sdrToneNew. Replaced by scratch = out = sdrTone, the same tone-curve rendition as on the X9U.
+// Installed only when the function's bytes match the fingerprint (nat2_hooks.h kOdtFusionPro5).
 
 using OdtFusionPro = int (*)(void *bright, void *dark, void *out, bool, bool);
+using OdtFusionPro5 = int (*)(void *tone, void *covert, void *out, void *scratch, void *weight, bool, bool);
 using CopyTo = int (*)(const void *self, void *dst, const bool &blocking);
+
+bool fusionOff() { return gNoLocalContrast.load() && gCaptureSoft.load(); }
+
 // Both HDRTransform libraries carry their own copy; the main image uses the Camera one.
 template <int Lib>
 struct FusionHook {
     static OdtFusionPro orig;
+    static OdtFusionPro5 orig5;
     static CopyTo copyTo;
     static int call(void *bright, void *dark, void *out, bool a, bool b) {
-        if (!gNoLocalContrast.load() || !gCaptureSoft.load() || !copyTo) return orig(bright, dark, out, a, b);
+        if (!fusionOff() || !copyTo) return orig(bright, dark, out, a, b);
         bool blocking = true;
         int ret = copyTo(bright, out, blocking);
         __android_log_print(ANDROID_LOG_INFO, TAG, "capture: HDRTransform local fusion off (lib %d, copy %d)", Lib, ret);
         return 0;
     }
+    static int call5(void *tone, void *covert, void *out, void *scratch, void *weight, bool a, bool b) {
+        if (!fusionOff() || !copyTo) return orig5(tone, covert, out, scratch, weight, a, b);
+        bool blocking = true;
+        int r1 = copyTo(tone, scratch, blocking);
+        int r2 = copyTo(tone, out, blocking);
+        __android_log_print(ANDROID_LOG_INFO, TAG, "capture: HDRTransform local fusion off (lib %d, 5-buffer, copy %d/%d)", Lib, r1, r2);
+        return 0;
+    }
     static void install(HookFunction hook, const char *name, void *handle) {
-        copyTo = reinterpret_cast<CopyTo>(dlsym(handle, "_ZNK9framework3ocl8CLBuffer6copyToERS1_RKb"));
-        hookExport(hook, handle, "_ZN14TmcDownTransEF12odtFusionProERN9framework3ocl8CLBufferES3_S3_bb",
-                   reinterpret_cast<void *>(&call), reinterpret_cast<void **>(&orig), TAG);
+        copyTo = reinterpret_cast<CopyTo>(dlsym(handle, nat2::kClBufferCopyTo));
+        if (!copyTo) {
+            __android_log_print(ANDROID_LOG_ERROR, TAG, "odtFusionPro: no CLBuffer::copyTo in %s, not hooked", name);
+            return;
+        }
+        if (dlsym(handle, nat2::kOdtFusionPro5.symbol)) {
+            bool ok = nat2::verifyExport(handle, nat2::kOdtFusionPro5.symbol,
+                                         [](const nat2::Span &fn) { return nat2::checkFingerprint(fn, nat2::kOdtFusionPro5); });
+            // The 5-buffer replacement is only known for the fingerprinted X10PM build: off on a mismatch everywhere.
+            if (!ok || !device::isX10pm()) {
+                __android_log_print(ANDROID_LOG_ERROR, TAG, "odtFusionPro (5 buffers) in %s: %s, not hooked", name,
+                                    ok ? "not an X10PM" : "fingerprint mismatch");
+                return;
+            }
+            hookExport(hook, handle, nat2::kOdtFusionPro5.symbol, reinterpret_cast<void *>(&call5), reinterpret_cast<void **>(&orig5), TAG);
+            __android_log_print(ANDROID_LOG_INFO, TAG, "odtFusionPro (5 buffers, verified) hooked in %s", name);
+            return;
+        }
+        if (device::isX10pm()) {
+            __android_log_print(ANDROID_LOG_ERROR, TAG, "odtFusionPro: X10PM without the 5-buffer form in %s, not hooked", name);
+            return;
+        }
+        hookExport(hook, handle, nat2::kOdtFusionPro3, reinterpret_cast<void *>(&call), reinterpret_cast<void **>(&orig), TAG);
         __android_log_print(ANDROID_LOG_INFO, TAG, "odtFusionPro hooked in %s (copyTo %p)", name, reinterpret_cast<void *>(copyTo));
     }
 };
 template <int Lib> OdtFusionPro FusionHook<Lib>::orig = nullptr;
+template <int Lib> OdtFusionPro5 FusionHook<Lib>::orig5 = nullptr;
 template <int Lib> CopyTo FusionHook<Lib>::copyTo = nullptr;
 
 }  // namespace
@@ -956,6 +1000,11 @@ void onLibraryLoadedForSoftLight(HookFunction hook, const char *name, void *hand
     static bool hooked = false;
     if (hooked || !std::strstr(name, "libmsnativefilter.so")) return;
     hooked = true;
+    // The hooks switch the stock ProMist off through SMsEffectParam +0x48 and read its type at +0x4c.
+    if (!nat2::allow(TAG, "MsConvertEffectParam reads SMsEffectParam +0x48 / +0x4c",
+                     nat2::verifyExport(handle, nat2::kMsConvertEffectParam, nat2::checkMsConvertEffectParam))) {
+        return;
+    }
     hookExport(hook, handle, "MsRenderHDRTexture", reinterpret_cast<void *>(hookHdrTexture),
                reinterpret_cast<void **>(&origHdrTexture), TAG);
     hookExport(hook, handle, "MsRenderHardwareBuffer", reinterpret_cast<void *>(hookHardwareBuffer),

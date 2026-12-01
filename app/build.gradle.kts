@@ -43,11 +43,19 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    // -Pomnicam.prebuiltNativeDir=<dir with arm64-v8a/libjiege_native.so>: package a native library built outside
+    // Gradle (tools/x10pm/build_native.sh) instead of running CMake. Used only by tools/build_linux.sh --prebuilt-native;
+    // the normal build (build.ps1) does not set it.
+    val prebuiltNative = providers.gradleProperty("omnicam.prebuiltNativeDir").orNull
+    if (prebuiltNative == null) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
+    } else {
+        sourceSets.getByName("main").jniLibs.directories.add(prebuiltNative)
     }
 
     compileOptions {

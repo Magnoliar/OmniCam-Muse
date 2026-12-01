@@ -2,6 +2,9 @@
 # Bind the tested POP camera directories and GR ISP files.
 MODDIR=${0%/*}
 LOG=$MODDIR/bind.log
+. "$MODDIR/device.sh"
+# Unknown devices: no /odm binds and no app or gallery config overrides (see device.sh).
+case "$MUSE_DEVICE" in x9u|x10pm) ;; *) exit 0 ;; esac
 set -u
 
 log() {
@@ -11,9 +14,10 @@ log() {
 bind_file() {
     SOURCE="$1"
     TARGET="$2"
+    LABEL="${3:-u:object_r:vendor_configs_file:s0}"
     chown root:root "$SOURCE"
     chmod 0644 "$SOURCE"
-    chcon u:object_r:vendor_configs_file:s0 "$SOURCE" 2>/dev/null || true
+    chcon "$LABEL" "$SOURCE" 2>/dev/null || true
     if mount --bind "$SOURCE" "$TARGET" >> "$LOG" 2>&1; then
         log "file bind ok $TARGET"
     else
@@ -63,6 +67,23 @@ for TARGET in $(awk -v root="${MODDIR#/data}/" 'index($4, root) == 1 && index($5
     log "release $TARGET"
     umount -l "$TARGET" >> "$LOG" 2>&1 || exit 1
 done
+
+if [ "$MUSE_DEVICE" = x10pm ]; then
+    # Find X10 Pro Max (MediaTek): every bind follows the switches in x10pm_switches.conf (all off = stock, nothing
+    # bound); configs are the per-switch variants of tools/x10pm/build_payload.py. See x10pm/x10pm_lib.sh.
+    set +u
+    . "$MODDIR/x10pm/x10pm_lib.sh"
+    : > "$X10_LOG"
+    x10_umount_all
+    x10_mount_etc
+    log "x10pm: see x10pm.log"
+    exit 0
+fi
+# A module KernelSU marks disabled / to be removed binds nothing (normally KernelSU does not run it at all).
+if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
+    log "module disabled: no binds"
+    exit 0
+fi
 
 for NAME in camera_unit_config camera_unit_feature_config.protobuf oplus_camera_config oplus_camera_algo_switch_config oplus_camera_aps_config oplus_camera_preview_decision_config.json; do
     bind_file "$MODDIR/payload/$NAME" "/odm/etc/camera/config/$NAME"

@@ -7,7 +7,11 @@
 //   * the Meishe V1 filter node (clarity, vignette, grain), run with the GR capture mode.
 // Master frames (capture mode 33) get the live master-colour LMT instead (master_color.cpp), unless
 // files/jiege/mastercolor/off exists.
-// Offsets are for PMA110 Camera 7.006.77 (libAlgoInterface.so / libBasicTonePhoto*.so).
+// Offsets come from offsets.h (X9U: PMA110 Camera 7.006.77, libAlgoInterface.so / libBasicTonePhotoX9.so;
+// X10PM: PMX110 17.0.1.204, libAlgoInterface.so / libBasicTonePhoto.so) and are used only after hook_guard
+// verified the loaded library's build-id and instruction words. On X10PM loadLut takes the setting directory
+// as a new argument (loadLut(CamMode, const char *, bool)) and the CPU route
+// (process_CPU -> processCore_CPU -> loadContext_CPU -> loadLut) is hooked as well.
 #include <android/log.h>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +21,7 @@
 #include <unordered_map>
 
 #include "native_hooks.h"
+#include "offsets.h"
 
 namespace {
 
@@ -41,7 +46,10 @@ int (*filterProcessV1)(void *, int);
 int (*filterRegisterV1)(void *, int);
 int (*filterUnregisterV1)(void *, int);
 uintptr_t (*originalProcessCore)(void *, void *, void *, void *, void *);
-uintptr_t (*originalLoadLut)(void *, int);
+uintptr_t (*originalProcessCoreCpu)(void *, void *, void *, void *, void *);
+uintptr_t (*originalLoadLut)(void *, int);                        // X9U
+uintptr_t (*originalLoadLutDir)(void *, int, const char *, bool);  // X10PM
+const offsets::BasicTone *bt;  // verified table of the hooked BasicTone library
 
 // getLmtParamsV1 runs per frame before BasicTone; remember which LUT tree belongs to each parameter
 // block so processCore/loadLut (which no longer see the frame) can pick it.
@@ -58,6 +66,7 @@ thread_local bool activeMaster = false;
 thread_local std::string activeMasterDir;
 
 bool isGrFrame(void *frame) {
+    if (!getSettingInt) return false;  // offset not verified on this library: GR detection off
     void *settings = *reinterpret_cast<void **>(static_cast<char *>(frame) + 0x8110);
     return getSettingInt(settings, &kGrSizeKey, 0) == 63;
 }
@@ -116,7 +125,8 @@ int filterProcessV2(void *frame, int stage) {
     return result;
 }
 
-uintptr_t processCore(void *object, void *input, void *output, void *parameters, void *metadata) {
+uintptr_t runProcessCore(uintptr_t (*original)(void *, void *, void *, void *, void *), void *object, void *input,
+                         void *output, void *parameters, void *metadata) {
     int previous = activeProfile;
     bool previousMaster = activeMaster;
     std::string previousDir = activeMasterDir;
@@ -143,28 +153,46 @@ uintptr_t processCore(void *object, void *input, void *output, void *parameters,
             if (activeMasterDir.empty()) activeProfile = kHost;
         }
     }
-    uintptr_t result = originalProcessCore(object, input, output, parameters, metadata);
+    uintptr_t result = original(object, input, output, parameters, metadata);
     activeProfile = previous;
     activeMaster = previousMaster;
     activeMasterDir = previousDir;
     return result;
 }
 
-uintptr_t loadLut(void *object, int mode) {
+uintptr_t processCore(void *object, void *input, void *output, void *parameters, void *metadata) {
+    return runProcessCore(originalProcessCore, object, input, output, parameters, metadata);
+}
+
+uintptr_t processCoreCpu(void *object, void *input, void *output, void *parameters, void *metadata) {
+    return runProcessCore(originalProcessCoreCpu, object, input, output, parameters, metadata);
+}
+
+void selectLmtTree(void *object) {
     // Intermediate ODT passes carry no profile; they keep the object's current LUTs.
-    if (activeProfile != kUnknown) {
-        char *lmtPath = static_cast<char *>(object) + 0x008;  // 256-byte path buffer
+    if (activeProfile != kUnknown && bt) {
+        char *lmtPath = static_cast<char *>(object) + bt->lmtPath;  // 256-byte (X9U) / 512-byte (X10PM) buffer
         const char *desired = activeProfile == kGr ? kGrLmtPath
                             : activeProfile == kMaster ? activeMasterDir.c_str() : kHostLmtPath;
-        if (std::strlen(desired) < 240 && std::strcmp(lmtPath, desired) != 0) {
+        if (std::strlen(desired) < bt->lmtPathSize - 16 && std::strcmp(lmtPath, desired) != 0) {
             std::strcpy(lmtPath, desired);
             // The path is not part of the vendor cache key, so a profile switch forces a reload.
-            *reinterpret_cast<int *>(static_cast<char *>(object) + 0xeb0) = -1;
+            *reinterpret_cast<int *>(static_cast<char *>(object) + bt->cacheKey) = -1;
             __android_log_print(ANDROID_LOG_INFO, kTag, "BasicTone profile=%s path=%s",
                                 activeProfile == kGr ? "GR" : activeProfile == kMaster ? "master-colour" : "host", desired);
         }
     }
+}
+
+uintptr_t loadLut(void *object, int mode) {
+    selectLmtTree(object);
     return originalLoadLut(object, mode);
+}
+
+// X10PM: settingDir is the setting/ini directory (ProcessParam +0x60, kept at obj +0xa08), not the LMT one.
+uintptr_t loadLutDir(void *object, int mode, const char *settingDir, bool flag) {
+    selectLmtTree(object);
+    return originalLoadLutDir(object, mode, settingDir, flag);
 }
 
 void hookAlgoInterface(HookFunction hook, void *handle) {
@@ -174,9 +202,15 @@ void hookAlgoInterface(HookFunction hook, void *handle) {
     Dl_info info{};
     void *lmtAddress = dlsym(handle, lmtSymbol);
     if (!lmtAddress || !dladdr(lmtAddress, &info)) return;
-    // Same setting accessor that getLmtParamsV1 calls at 0x2035b78.
-    getSettingInt = reinterpret_cast<decltype(getSettingInt)>(
-        static_cast<char *>(info.dli_fbase) + 0x150cdd0);
+    // Same setting accessor that getLmtParamsV1 calls (X9U 0x2035b78 -> 0x150cdd0, X10PM 0xfeb5dc -> 0x50aa88);
+    // only used when the library's build-id and the accessor's instruction words are verified.
+    const offsets::Algo *table = offsets::algo();
+    uintptr_t bias = hookguard::biasOf(lmtAddress);
+    if (table && hookguard::verify("GR getSettingInt (libAlgoInterface)", bias, table->buildId, table->checks, table->checkCount)) {
+        getSettingInt = reinterpret_cast<decltype(getSettingInt)>(bias + table->getSettingInt);
+    } else {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "getSettingInt not verified: GR frames are not recognised");
+    }
     hookExport(hook, handle, lmtSymbol, reinterpret_cast<void *>(getLmtParams),
                reinterpret_cast<void **>(&originalGetLmtParams), kTag);
     filterProcessV1 = reinterpret_cast<decltype(filterProcessV1)>(
@@ -194,15 +228,27 @@ void hookAlgoInterface(HookFunction hook, void *handle) {
                reinterpret_cast<void **>(&originalGetVigParams), kTag);
 }
 
-void hookBasicTone(HookFunction hook, void *handle) {
-    if (originalProcessCore && originalLoadLut) return;
-    // The X10 router exports getAlgoAPI only; its X9 backend keeps these BasicTone_OGL entries.
+void hookBasicTone(HookFunction hook, void *handle, const offsets::BasicTone *table) {
+    if (originalProcessCore) return;
+    // The X10 router (X9U libBasicTonePhoto.so) exports getAlgoAPI only; the backend keeps these BasicTone_OGL entries.
     const char *coreSymbol = "_ZN13BasicTone_OGL11processCoreEP5ImageS1_PvS2_";
-    if (!dlsym(handle, coreSymbol)) return;
+    if (!dlsym(handle, coreSymbol) || !dlsym(handle, table->loadLutSymbol)) return;
+    if (!hookguard::verifyHandle("GR/master LUT tree (BasicTone)", handle, coreSymbol, table->buildId, table->checks,
+                                 table->checkCount)) {
+        return;  // field offsets unverified: GR and master-colour LUT trees stay off, the stock LMT is used
+    }
+    bt = table;
     hookExport(hook, handle, coreSymbol, reinterpret_cast<void *>(processCore),
                reinterpret_cast<void **>(&originalProcessCore), kTag);
-    hookExport(hook, handle, "_ZN13BasicTone_OGL7loadLutE7CamMode",
-               reinterpret_cast<void *>(loadLut), reinterpret_cast<void **>(&originalLoadLut), kTag);
+    if (table->loadLutTakesSettingDir) {
+        hookExport(hook, handle, "_ZN13BasicTone_OGL15processCore_CPUEP5ImageS1_PvS2_",
+                   reinterpret_cast<void *>(processCoreCpu), reinterpret_cast<void **>(&originalProcessCoreCpu), kTag);
+        hookExport(hook, handle, table->loadLutSymbol, reinterpret_cast<void *>(loadLutDir),
+                   reinterpret_cast<void **>(&originalLoadLutDir), kTag);
+    } else {
+        hookExport(hook, handle, table->loadLutSymbol, reinterpret_cast<void *>(loadLut),
+                   reinterpret_cast<void **>(&originalLoadLut), kTag);
+    }
 }
 
 }  // namespace
@@ -214,7 +260,7 @@ bool basicToneMasterFrame() {
 void onLibraryLoadedForGr(HookFunction hook, const char *name, void *handle) {
     if (std::strstr(name, "libAlgoInterface.so")) {
         hookAlgoInterface(hook, handle);
-    } else if (std::strstr(name, "libBasicTonePhotoX9.so") || std::strstr(name, "libBasicTonePhoto.so")) {
-        hookBasicTone(hook, handle);
+    } else if (const offsets::BasicTone *table = offsets::basicTone(); table && (std::strstr(name, table->library) || (table->altLibrary && std::strstr(name, table->altLibrary)))) {
+        hookBasicTone(hook, handle, table);
     }
 }

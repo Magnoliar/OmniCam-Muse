@@ -51,6 +51,28 @@ public final class GalleryColorPalette {
     }
 
     /**
+     * Find X10 Pro Max: first_api_level is 37 and the stock com.oplus.camera.unit.sdk.jar already has
+     * CombineLutProcessUnitSDK / PaletteColorTable, so the gallery palette editor is stock. Only the
+     * module filters are added to the stock SDK loader's filter groups.
+     */
+    public static void installGalleryX10pm(ClassLoader classLoader) {
+        try {
+            ClassLoader[] loaders = (ClassLoader[]) XposedHelpers.getObjectField(classLoader, "sharedLibraryLoaders");
+            if (loaders != null) {
+                for (ClassLoader loader : loaders) {
+                    if (loader instanceof BaseDexClassLoader && loader.toString().contains(SDK_JAR)) {
+                        GalleryFilters.install(loader);
+                        return;
+                    }
+                }
+            }
+            Log.i(TAG, "camera unit SDK loader not found");
+        } catch (Throwable error) {
+            Log.e(TAG, "gallery filters on the stock SDK failed", error);
+        }
+    }
+
+    /**
      * The loader the framework builds for a system shared library (ApplicationLoaders): a shared
      * native namespace, which the SDK's JNI libraries in /product need for their system deps.
      */

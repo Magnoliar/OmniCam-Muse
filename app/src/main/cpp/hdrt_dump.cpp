@@ -7,6 +7,9 @@
 //   *(in) +0x20 w, +0x24 h, +0x28 row stride in bytes, +0x2c slice height (P010)
 //   out   +0x20 w, +0x24 h, +0x28 row stride, +0x2c slice height (NV21)
 //   param +0x130 the input buffer's native handle; bufs +0x28 the output buffer's native handle
+// Before hooking, the function must keep out / param / bufs in x22 / x19 / x20 and read those fields
+// (nat2_hooks.h checkHdrtMaster; X10PM V2 0x2ff920, Quick 0x306180 in both libraries). On the X10PM a
+// mismatch leaves that function unhooked; on the X9U it is logged only.
 // The first fd of each handle is the dma-buf of the whole image.
 //
 // Files: Android/data/com.oplus.camera/files/muse/dumps/hdrtransform/<capture>/.
@@ -32,14 +35,11 @@
 #include <vector>
 
 #include "capture_dump.h"
+#include "nat2_hooks.h"
 
 namespace {
 
 constexpr const char *TAG = "MuseHdrtDump";
-
-
-
-
 
 struct NativeHandle {
     int version, numFds, numInts;
@@ -139,13 +139,16 @@ template <int Slot> const char *MasterHook<Slot>::path = nullptr;
 
 template <int Slot>
 void hookMaster(HookFunction hook, void *handle, const char *symbol, const char *path) {
+    char what[96];
+    std::snprintf(what, sizeof what, "%s layout (param +0x130, bufs +0x28, out +0x20/+0x28)", path);
+    if (!nat2::allow(TAG, what, nat2::verifyExport(handle, symbol, nat2::checkHdrtMaster))) return;
     MasterHook<Slot>::path = path;
     hookExport(hook, handle, symbol, reinterpret_cast<void *>(&MasterHook<Slot>::call),
                reinterpret_cast<void **>(&MasterHook<Slot>::orig), TAG);
 }
 
-constexpr const char *kV2 = "_ZN16HDRTransformImpl15processMasterV2EP10InputImageP5ImagePvS4_";
-constexpr const char *kQuick = "_ZN16HDRTransformImpl18processMasterQuickEP10InputImageP5ImagePvS4_";
+constexpr const char *kV2 = nat2::kProcessMasterV2;
+constexpr const char *kQuick = nat2::kProcessMasterQuick;
 
 }  // namespace
 

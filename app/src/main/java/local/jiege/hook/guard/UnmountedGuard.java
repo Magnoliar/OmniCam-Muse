@@ -49,6 +49,20 @@ public final class UnmountedGuard {
     }
 
     /**
+     * Find X10 Pro Max: GR / POP whose switch is off (or whose configs are not bound) are answered as the photo mode,
+     * the same way; the features of the other switches still install.
+     */
+    public static void installCameraX10pm(ClassLoader classLoader, boolean grAvailable, boolean popAvailable) {
+        if (grAvailable && popAvailable) return;
+        allowGr = grAvailable;
+        allowPop = popAvailable;
+        Log.guard(TAG, "photo mode in place of GR / POP (X10PM switches)", () -> install(classLoader));
+    }
+
+    private static volatile boolean allowGr;
+    private static volatile boolean allowPop;
+
+    /**
      * Every read of the camera mode (also the early ones before the activity, which reopen the
      * remembered mode) answers the photo mode in place of GR / POP.
      */
@@ -57,7 +71,7 @@ public final class UnmountedGuard {
         XC_MethodHook photoMode = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Object mode = param.getResult();
-                if (!"gr".equals(mode) && !"retroCamera".equals(mode)) return;
+                if (!("gr".equals(mode) && !allowGr) && !("retroCamera".equals(mode) && !allowPop)) return;
                 try {
                     if (modeKey == null) modeKey = DataStore.key(symbols, "Keys.cameraMode", "pref_camera_mode_key");
                 } catch (Throwable error) {

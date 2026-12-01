@@ -29,6 +29,7 @@ public final class ModelPresets {
 
     private static final Preset[] BUILTIN = {
         new Preset(DEFAULT_ID, "OPPO Find X10 Ultra", true),
+        new Preset("oppo_find_x10_pro_max", "OPPO Find X10 Pro Max", true),
         new Preset("hasselblad_x2d_100c", "Hasselblad X2D 100C", true),
     };
 
