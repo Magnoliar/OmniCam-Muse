@@ -11,7 +11,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.hardware.SensorManager;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -25,7 +24,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -34,7 +32,6 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
-import local.jiege.hook.common.Symbols;
 import local.jiege.hook.filters.FilterCatalog;
 import local.jiege.hook.filters.FilterEntry;
 import local.jiege.hook.filters.FilterScope;
@@ -196,7 +193,17 @@ final class FilterStripOverlay {
             BarHolder holder = ensureStripBar(activity, content);
             holder.callbacks = callbacks;
             holder.lockedTopMargin = -1;
-            holder.tuningIcon.setImageDrawable(new ActionIconDrawable(activity, master ? ICON_SLIDERS : ICON_PALETTE));
+            Drawable tuningDrawable = loadNativeTuningDrawable(activity, master);
+            int iconPx = dp(activity, tuningDrawable != null ? 20 : 16);
+            FrameLayout.LayoutParams iconLp = (FrameLayout.LayoutParams) holder.tuningIcon.getLayoutParams();
+            if (iconLp != null && (iconLp.width != iconPx || iconLp.height != iconPx)) {
+                iconLp.width = iconPx;
+                iconLp.height = iconPx;
+                holder.tuningIcon.setLayoutParams(iconLp);
+            }
+            holder.tuningIcon.setImageDrawable(tuningDrawable != null
+                ? tuningDrawable
+                : new ActionIconDrawable(activity, master ? ICON_SLIDERS : ICON_PALETTE));
             holder.tuningButton.setContentDescription(master ? "调参" : "调色盘");
             rebuildTabs(activity, holder, map, currentPage);
             bindContainerPosition(holder, content, container);
@@ -209,8 +216,6 @@ final class FilterStripOverlay {
                 holder.root.setVisibility(View.VISIBLE);
             }
             holder.root.animate().alpha(1f).setDuration(160L).start();
-            holder.root.post(() -> refreshGlassIfReady(holder.categoryDock));
-            holder.root.post(() -> refreshGlassIfReady(holder.tuningButton));
         } catch (Throwable error) {
             Log.e(TAG, "showStripBar failed", error);
         }
@@ -223,7 +228,6 @@ final class FilterStripOverlay {
         if (holder == null || holder.root.getVisibility() != View.VISIBLE) return;
         rebuildTabs(activity, holder, map, currentPage);
         applyIconRotationInstant(holder);
-        holder.root.post(() -> refreshGlassIfReady(holder.categoryDock));
     }
 
     /** 实时更新当前居中滤镜对应的分组图标高亮。 */
@@ -293,7 +297,7 @@ final class FilterStripOverlay {
         FrameLayout categoryDock = new FrameLayout(activity);
         int padDock = dp(activity, 3);
         categoryDock.setPadding(padDock, padDock, padDock, padDock);
-        installGlassBinder(categoryDock, barH / 2f);
+        categoryDock.setBackground(darkGlassSurface(activity, barH / 2f));
         leftSlot.addView(categoryDock, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, barH));
 
@@ -312,7 +316,7 @@ final class FilterStripOverlay {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         FrameLayout tuningButton = new FrameLayout(activity);
-        installGlassBinder(tuningButton, barH / 2f);
+        tuningButton.setBackground(darkGlassSurface(activity, barH / 2f));
         ImageView tuningIcon = new ImageView(activity);
         int iconSize = dp(activity, 16);
         tuningIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -492,6 +496,10 @@ final class FilterStripOverlay {
             }
         }
 
+        int contentH = content.getHeight();
+        if (contentH > 0 && (topMargin < contentH / 2 || topMargin > contentH - dp(ctx, 80)) && holder.lockedTopMargin >= 0) {
+            return;
+        }
         holder.lockedTopMargin = topMargin;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) holder.root.getLayoutParams();
         if (lp != null && lp.topMargin != topMargin) {
@@ -553,9 +561,10 @@ final class FilterStripOverlay {
     private static void animateAllIconsRotation(BarHolder holder, float targetDeg) {
         float nextRot = nearestRotation(holder.iconRotation, targetDeg);
         holder.iconRotation = nextRot;
-        rotateView(holder.tuningIcon, nextRot, true);
+        holder.root.bringToFront();
+        rotateView(holder.tuningIcon, nextRot, true, holder);
         for (ImageView icon : holder.categoryIcons) {
-            rotateView(icon, nextRot, true);
+            rotateView(icon, nextRot, true, null);
         }
     }
 
@@ -563,9 +572,9 @@ final class FilterStripOverlay {
         float target = (360 - holder.snappedDegrees) % 360;
         float nextRot = nearestRotation(holder.iconRotation, target);
         holder.iconRotation = nextRot;
-        rotateView(holder.tuningIcon, nextRot, false);
+        rotateView(holder.tuningIcon, nextRot, false, null);
         for (ImageView icon : holder.categoryIcons) {
-            rotateView(icon, nextRot, false);
+            rotateView(icon, nextRot, false, null);
         }
     }
 
@@ -574,104 +583,52 @@ final class FilterStripOverlay {
         return current + delta;
     }
 
-    private static void rotateView(View v, float rotation, boolean animate) {
+    private static void rotateView(View v, float rotation, boolean animate, final BarHolder finishHolder) {
         if (v == null) return;
         v.animate().cancel();
         if (animate) {
-            v.animate().rotation(rotation).setDuration(220L).start();
+            if (finishHolder != null) {
+                v.animate().rotation(rotation).setDuration(220L).withEndAction(() -> {
+                    finishHolder.root.setAlpha(1f);
+                    finishHolder.categoryDock.invalidate();
+                    finishHolder.tuningButton.invalidate();
+                }).start();
+            } else {
+                v.animate().rotation(rotation).setDuration(220L).start();
+            }
         } else {
             v.setRotation(rotation);
         }
     }
 
-    // --- ColorOS 原厂硬件实时模糊玻璃引擎接入 ------------------------------------------------
+    // --- 稳态深色毛玻璃胶囊与原厂调色盘/大师图标复用 ------------------------------------------
 
-    private static final class GlassTag {
-        float cornerRadius;
-        int lastW = -1;
-        int lastH = -1;
-        boolean listenerAttached;
-
-        GlassTag(float cornerRadius) {
-            this.cornerRadius = cornerRadius;
+    private static Drawable loadNativeTuningDrawable(Context ctx, boolean master) {
+        if (master) {
+            Drawable d = loadCameraDrawable(ctx, "master_effect_menu_icon");
+            return d != null ? d : loadCameraDrawable(ctx, "effect_style_entry_icon");
         }
+        return loadCameraDrawable(ctx, "filter_palette");
     }
 
-    private static void installGlassBinder(View view, float cornerRadiusPx) {
-        GlassTag tag = view.getTag() instanceof GlassTag ? (GlassTag) view.getTag() : null;
-        if (tag == null) {
-            tag = new GlassTag(cornerRadiusPx);
-            view.setTag(tag);
-        } else {
-            tag.cornerRadius = cornerRadiusPx;
-            tag.lastW = -1;
-        }
-        view.setBackground(fallbackGlass(view.getContext(), cornerRadiusPx));
-        if (!tag.listenerAttached) {
-            tag.listenerAttached = true;
-            view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> refreshGlassIfReady(v));
-        }
-        refreshGlassIfReady(view);
-    }
-
-    private static void refreshGlassIfReady(View view) {
-        if (view == null || !(view.getTag() instanceof GlassTag)) return;
-        GlassTag tag = (GlassTag) view.getTag();
-        int w = view.getWidth();
-        int h = view.getHeight();
-        if (w <= 0 || h <= 0 || !view.isAttachedToWindow() || view.getVisibility() != View.VISIBLE) return;
-        if (tag.lastW == w && tag.lastH == h) return;
-
-        Drawable blur = createNativeBlurDrawable(view, tag.cornerRadius);
-        if (blur == null) return;
-        tag.lastW = w;
-        tag.lastH = h;
-        Drawable rim = glassRim(view.getContext(), tag.cornerRadius);
-        view.setBackground(new LayerDrawable(new Drawable[]{blur, rim}));
-    }
-
-    private static Drawable createNativeBlurDrawable(View view, float cornerRadiusPx) {
+    private static Drawable loadCameraDrawable(Context ctx, String name) {
         try {
-            Symbols symbols = Symbols.get();
-            if (!symbols.has("BgManager.instance", "BgManager.defaultParam", "BgManager.createDrawable")) {
-                return null;
+            int id = ctx.getResources().getIdentifier(name, "drawable", "com.oplus.camera");
+            if (id != 0) {
+                Drawable d = ctx.getDrawable(id);
+                if (d != null) return d.mutate();
             }
-            Object manager = symbols.call("BgManager.instance", null);
-            Object param = symbols.call("BgManager.defaultParam", null);
-            if (manager == null || param == null) return null;
-
-            int blurRadius = dp(view.getContext(), 22);
-            for (Field field : param.getClass().getDeclaredFields()) {
-                field.setAccessible(true);
-                Class<?> t = field.getType();
-                if (t == boolean.class) {
-                    if (Boolean.TRUE.equals(field.get(param))) field.setBoolean(param, false);
-                } else if (t == float.class) {
-                    if (field.getFloat(param) > 2.0f) field.setFloat(param, cornerRadiusPx);
-                } else if (t == int.class) {
-                    if (field.getInt(param) > 10) field.setInt(param, blurRadius);
-                }
-            }
-            return (Drawable) symbols.call("BgManager.createDrawable", manager, view, param);
         } catch (Throwable ignored) {
-            return null;
         }
+        return null;
     }
 
-    private static Drawable fallbackGlass(Context ctx, float cornerRadiusPx) {
+    private static Drawable darkGlassSurface(Context ctx, float cornerRadiusPx) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(cornerRadiusPx);
-        bg.setColor(0x7A161616);
-        bg.setStroke(hairlinePx(ctx), 0x24FFFFFF);
+        bg.setColor(0xD91E1E1E);
+        bg.setStroke(hairlinePx(ctx), 0x28FFFFFF);
         return bg;
-    }
-
-    private static Drawable glassRim(Context ctx, float cornerRadiusPx) {
-        GradientDrawable rim = new GradientDrawable();
-        rim.setCornerRadius(cornerRadiusPx);
-        rim.setColor(0x00000000);
-        rim.setStroke(hairlinePx(ctx), 0x24FFFFFF);
-        return rim;
     }
 
     private static int hairlinePx(Context ctx) {
