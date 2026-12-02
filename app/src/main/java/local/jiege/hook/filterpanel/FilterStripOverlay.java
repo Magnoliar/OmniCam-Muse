@@ -22,6 +22,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -95,19 +96,18 @@ final class FilterStripOverlay {
         final List<CategorySection> sections = new ArrayList<>();
         String[] categoryByPage = new String[0];
         String activeCategory;
-        WeakReference<Activity> activityRef = new WeakReference<>(null);
-        WeakReference<FrameLayout> contentRef = new WeakReference<>(null);
+        WeakReference<ViewGroup> hostRef = new WeakReference<>(null);
         WeakReference<View> containerRef = new WeakReference<>(null);
         WeakReference<View> hintRef = new WeakReference<>(null);
-        View.OnLayoutChangeListener contentListener;
+        View.OnLayoutChangeListener hostListener;
         View.OnLayoutChangeListener containerListener;
         View.OnLayoutChangeListener hintListener;
         StripCallbacks callbacks;
         OrientationEventListener orientationListener;
         int snappedDegrees = 0;
         float iconRotation = 0f;
-        int lastContentW = -1;
-        int lastContentH = -1;
+        int lastHostW = -1;
+        int lastHostH = -1;
 
         BarHolder(LinearLayout root, FrameLayout categoryDock, HorizontalScrollView scroll,
                   LinearLayout pillsRow, FrameLayout tuningButton, ImageView tuningIcon) {
@@ -192,13 +192,14 @@ final class FilterStripOverlay {
                              boolean master, StripCallbacks callbacks) {
         if (activity == null || container == null) return;
         try {
-            FrameLayout content = activity.findViewById(android.R.id.content);
-            if (content == null) return;
-            BarHolder holder = ensureStripBar(activity, content);
+            ViewGroup host = container.getParent() instanceof ViewGroup
+                ? (ViewGroup) container.getParent()
+                : activity.findViewById(android.R.id.content);
+            if (host == null) return;
+            BarHolder holder = ensureStripBar(activity, host);
             holder.callbacks = callbacks;
-            holder.activityRef = new WeakReference<>(activity);
-            holder.lastContentW = -1;
-            holder.lastContentH = -1;
+            holder.lastHostW = -1;
+            holder.lastHostH = -1;
             Drawable tuningDrawable = loadNativeTuningDrawable(activity, master);
             int iconPx = dp(activity, tuningDrawable != null ? 20 : 16);
             FrameLayout.LayoutParams iconLp = (FrameLayout.LayoutParams) holder.tuningIcon.getLayoutParams();
@@ -212,7 +213,7 @@ final class FilterStripOverlay {
                 : new ActionIconDrawable(activity, master ? ICON_SLIDERS : ICON_PALETTE));
             holder.tuningButton.setContentDescription(master ? "调参" : "调色盘");
             rebuildTabs(activity, holder, map, currentPage);
-            bindContainerPosition(holder, content, container);
+            bindContainerPosition(holder, host, container);
             startOrientationTracking(activity, holder);
             applyIconRotationInstant(holder);
             holder.root.bringToFront();
@@ -273,13 +274,18 @@ final class FilterStripOverlay {
         hint.setVisibility(View.INVISIBLE);
     }
 
-    private static BarHolder ensureStripBar(Activity activity, FrameLayout content) {
+    private static BarHolder ensureStripBar(Activity activity, ViewGroup host) {
         BarHolder existing = stripBars.get(activity);
-        if (existing != null && existing.root.getParent() == content) {
+        if (existing != null) {
+            if (existing.root.getParent() == host) return existing;
+            if (existing.root.getParent() instanceof ViewGroup) {
+                ((ViewGroup) existing.root.getParent()).removeView(existing.root);
+            }
+            host.addView(existing.root, createHostLayoutParams(host));
             return existing;
         }
-        View stale = content.findViewWithTag(TAG_STRIP_BAR);
-        if (stale != null) content.removeView(stale);
+        View stale = host.findViewWithTag(TAG_STRIP_BAR);
+        if (stale != null) host.removeView(stale);
 
         LinearLayout root = new LinearLayout(activity);
         root.setTag(TAG_STRIP_BAR);
@@ -334,10 +340,7 @@ final class FilterStripOverlay {
         tuningLp.setMarginStart(dp(activity, 8));
         root.addView(tuningButton, tuningLp);
 
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barLp.gravity = Gravity.TOP | Gravity.START;
-        content.addView(root, barLp);
+        host.addView(root, createHostLayoutParams(host));
 
         BarHolder holder = new BarHolder(root, categoryDock, scroll, pillsRow, tuningButton, tuningIcon);
         tuningButton.setOnClickListener(v -> {
@@ -346,6 +349,24 @@ final class FilterStripOverlay {
         });
         stripBars.put(activity, holder);
         return holder;
+    }
+
+    private static ViewGroup.MarginLayoutParams createHostLayoutParams(ViewGroup host) {
+        if (host instanceof RelativeLayout) {
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_LEFT);
+            return lp;
+        }
+        if (host instanceof FrameLayout) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            return lp;
+        }
+        return new ViewGroup.MarginLayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     private static void rebuildTabs(Context ctx, BarHolder holder, CategoryMap map, int currentPage) {
@@ -422,7 +443,7 @@ final class FilterStripOverlay {
         }
     }
 
-    // --- 动态对齐屏幕旋转与容器尺寸，保证竖屏/横屏均留在滤镜框顶部槽位 ------------------------
+    // --- 挂载在 ScreenRelativeLayout 同级，与 BottomEffectContainer 共享反向旋转物理坐标系 ---
 
     private static View findEffectHint(View container) {
         if (container == null) return null;
@@ -430,41 +451,37 @@ final class FilterStripOverlay {
         return id == 0 ? null : container.findViewById(id);
     }
 
-    private static void bindContainerPosition(BarHolder holder, FrameLayout content, View container) {
+    private static void bindContainerPosition(BarHolder holder, ViewGroup host, View container) {
         unbindContainerListener(holder);
-        holder.contentRef = new WeakReference<>(content);
+        holder.hostRef = new WeakReference<>(host);
         holder.containerRef = new WeakReference<>(container);
-        holder.contentListener = (v, l, t, r, b, ol, ot, or, ob) -> {
+        holder.hostListener = (v, l, t, r, b, ol, ot, or, ob) -> {
             if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
-                updateBarPosition(holder, content, container);
-                applyIconRotationInstant(holder);
-                content.postDelayed(() -> {
-                    updateBarPosition(holder, content, container);
-                    applyIconRotationInstant(holder);
-                }, 180L);
+                updateBarPosition(holder, host, container);
+                host.postDelayed(() -> updateBarPosition(holder, host, container), 180L);
             }
         };
-        content.addOnLayoutChangeListener(holder.contentListener);
-        holder.containerListener = (v, l, t, r, b, ol, ot, or, ob) -> updateBarPosition(holder, content, v);
+        host.addOnLayoutChangeListener(holder.hostListener);
+        holder.containerListener = (v, l, t, r, b, ol, ot, or, ob) -> updateBarPosition(holder, host, v);
         container.addOnLayoutChangeListener(holder.containerListener);
         View hint = findEffectHint(container);
         if (hint != null) {
             holder.hintRef = new WeakReference<>(hint);
-            holder.hintListener = (v, l, t, r, b, ol, ot, or, ob) -> updateBarPosition(holder, content, container);
+            holder.hintListener = (v, l, t, r, b, ol, ot, or, ob) -> updateBarPosition(holder, host, container);
             hint.addOnLayoutChangeListener(holder.hintListener);
         }
         holder.root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             View c = holder.containerRef.get();
-            if (c != null) updateBarPosition(holder, content, c);
+            if (c != null) updateBarPosition(holder, host, c);
         });
-        container.post(() -> updateBarPosition(holder, content, container));
-        container.postDelayed(() -> updateBarPosition(holder, content, container), 220L);
+        container.post(() -> updateBarPosition(holder, host, container));
+        container.postDelayed(() -> updateBarPosition(holder, host, container), 220L);
     }
 
     private static void unbindContainerListener(BarHolder holder) {
-        FrameLayout prevContent = holder.contentRef.get();
-        if (prevContent != null && holder.contentListener != null) {
-            prevContent.removeOnLayoutChangeListener(holder.contentListener);
+        ViewGroup prevHost = holder.hostRef.get();
+        if (prevHost != null && holder.hostListener != null) {
+            prevHost.removeOnLayoutChangeListener(holder.hostListener);
         }
         View prev = holder.containerRef.get();
         if (prev != null && holder.containerListener != null) {
@@ -474,21 +491,21 @@ final class FilterStripOverlay {
         if (prevHint != null && holder.hintListener != null) {
             prevHint.removeOnLayoutChangeListener(holder.hintListener);
         }
-        holder.contentListener = null;
+        holder.hostListener = null;
         holder.containerListener = null;
         holder.hintListener = null;
-        holder.contentRef = new WeakReference<>(null);
+        holder.hostRef = new WeakReference<>(null);
         holder.containerRef = new WeakReference<>(null);
         holder.hintRef = new WeakReference<>(null);
     }
 
-    private static void updateBarPosition(BarHolder holder, FrameLayout content, View container) {
-        if (!container.isAttachedToWindow() || !content.isAttachedToWindow()) return;
-        int contentW = content.getWidth();
-        int contentH = content.getHeight();
-        if (contentW <= 0 || contentH <= 0) return;
+    private static void updateBarPosition(BarHolder holder, ViewGroup host, View container) {
+        if (!container.isAttachedToWindow() || !host.isAttachedToWindow()) return;
+        int hostW = host.getWidth();
+        int hostH = host.getHeight();
+        if (hostW <= 0 || hostH <= 0) return;
 
-        Context ctx = content.getContext();
+        Context ctx = host.getContext();
         View hint = holder.hintRef.get();
         if (hint == null) hint = findEffectHint(container);
         if (hint != null) {
@@ -496,48 +513,43 @@ final class FilterStripOverlay {
             hint.setVisibility(View.INVISIBLE);
         }
 
-        int containerLeft = untransformedOffsetInAncestor(container, content, true);
-        int containerTop = untransformedOffsetInAncestor(container, content, false);
-        if (containerLeft < 0 || containerTop < 0) {
-            int[] locRoot = new int[2];
-            int[] locC = new int[2];
-            content.getLocationInWindow(locRoot);
-            container.getLocationInWindow(locC);
-            if (containerLeft < 0) containerLeft = locC[0] - locRoot[0];
-            if (containerTop < 0) containerTop = locC[1] - locRoot[1];
-        }
+        int containerLeft = container.getLeft();
+        int containerTop = container.getTop();
+        int containerW = container.getWidth();
 
         int barH = holder.root.getHeight() > 0 ? holder.root.getHeight() : dp(ctx, 34);
         int topMargin = -1;
         if (hint != null && hint.isAttachedToWindow() && hint.getHeight() > 0) {
-            int hintTop = untransformedOffsetInAncestor(hint, content, false);
-            if (hintTop >= 0) {
-                int hintCenterY = hintTop + hint.getHeight() / 2;
+            int hintTopInContainer = untransformedOffsetInAncestor(hint, container, false);
+            if (hintTopInContainer >= 0) {
+                int hintCenterY = containerTop + hintTopInContainer + hint.getHeight() / 2;
                 topMargin = hintCenterY - barH / 2 - dp(ctx, 4);
             }
         }
         if (topMargin < 0) {
             topMargin = containerTop - dp(ctx, 5);
         }
-        topMargin = Math.max(dp(ctx, 12), Math.min(contentH - barH - dp(ctx, 12), topMargin));
+        topMargin = Math.max(dp(ctx, 12), Math.min(hostH - barH - dp(ctx, 12), topMargin));
 
-        int containerW = container.getWidth();
-        int barW = containerW > 0 ? Math.min(containerW, contentW) : contentW;
-        int leftMargin = containerW > 0 ? Math.max(0, Math.min(contentW - barW, containerLeft)) : 0;
+        int barW = containerW > 0 ? Math.min(containerW, hostW) : hostW;
+        int leftMargin = containerW > 0 ? Math.max(0, Math.min(hostW - barW, containerLeft)) : 0;
 
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) holder.root.getLayoutParams();
-        if (lp != null && (lp.width != barW || lp.leftMargin != leftMargin || lp.topMargin != topMargin)) {
-            lp.width = barW;
-            lp.leftMargin = leftMargin;
-            lp.topMargin = topMargin;
-            holder.root.setLayoutParams(lp);
+        ViewGroup.LayoutParams rawLp = holder.root.getLayoutParams();
+        if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+            if (lp.width != barW || lp.leftMargin != leftMargin || lp.topMargin != topMargin) {
+                lp.width = barW;
+                lp.leftMargin = leftMargin;
+                lp.topMargin = topMargin;
+                holder.root.setLayoutParams(lp);
+            }
         }
         holder.root.bringToFront();
 
-        if (contentW != holder.lastContentW || contentH != holder.lastContentH) {
-            holder.lastContentW = contentW;
-            holder.lastContentH = contentH;
-            Log.i(TAG, "bar layout " + contentW + "x" + contentH + " -> left=" + leftMargin
+        if (hostW != holder.lastHostW || hostH != holder.lastHostH) {
+            holder.lastHostW = hostW;
+            holder.lastHostH = hostH;
+            Log.i(TAG, "bar host=" + hostW + "x" + hostH + " -> left=" + leftMargin
                 + " top=" + topMargin + " w=" + barW);
         }
     }
@@ -581,20 +593,8 @@ final class FilterStripOverlay {
         }
     }
 
-    private static int displayRotationDegrees(BarHolder holder) {
-        Activity act = holder.activityRef.get();
-        android.view.Display display = act != null ? act.getDisplay() : null;
-        if (display == null) return 0;
-        switch (display.getRotation()) {
-            case android.view.Surface.ROTATION_90: return 90;
-            case android.view.Surface.ROTATION_180: return 180;
-            case android.view.Surface.ROTATION_270: return 270;
-            default: return 0;
-        }
-    }
-
     private static float targetIconDegrees(BarHolder holder) {
-        return (360 - holder.snappedDegrees - displayRotationDegrees(holder) + 720) % 360;
+        return (360 - holder.snappedDegrees) % 360;
     }
 
     /** 30 度滞回量化至 0 / 90 / 180 / 270，防止临界角抖动。 */
