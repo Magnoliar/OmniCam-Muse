@@ -5,22 +5,24 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.Typeface;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
-import android.util.TypedValue;
+import android.hardware.SensorManager;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.OrientationEventListener;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -39,12 +41,23 @@ import local.jiege.hook.filters.FilterScope;
 import local.jiege.settings.ModuleSettings;
 
 /**
- * 实时滤镜条上方一体式毛玻璃分组底座与调色盘/调参入口控制器。
- * 采用与 ColorOS 相机返回键、右下角功能入口同源的硬件背景模糊引擎，统一字体字重与极细玻璃边缘。
+ * 实时滤镜条全图标化毛玻璃分组底座与调色盘/调参圆形入口控制器。
+ * 采用未变换的布局坐标链路锁定定位，无论横竖屏 UI 位置均保持固定不动，仅随设备方向原地旋转各图标。
  */
 final class FilterStripOverlay {
     private static final String TAG = "FilterStripOverlay";
     private static final String TAG_STRIP_BAR = "omnicam_filter_strip_bar";
+
+    private static final int ICON_PALETTE = 1;
+    private static final int ICON_SLIDERS = 2;
+    private static final int ICON_CUSTOM = 10;
+    private static final int ICON_PRESET = 11;
+    private static final int ICON_CLASSIC = 12;
+    private static final int ICON_FUJI = 13;
+    private static final int ICON_LEICA = 14;
+    private static final int ICON_RICOH = 15;
+    private static final int ICON_FILM = 16;
+    private static final int ICON_IMPORTED = 17;
 
     interface StripCallbacks {
         void onJumpToPage(int page);
@@ -53,10 +66,12 @@ final class FilterStripOverlay {
 
     static final class CategorySection {
         final String label;
+        final int iconType;
         final int startIndex;
 
-        CategorySection(String label, int startIndex) {
+        CategorySection(String label, int iconType, int startIndex) {
             this.label = label;
+            this.iconType = iconType;
             this.startIndex = startIndex;
         }
     }
@@ -76,10 +91,10 @@ final class FilterStripOverlay {
         final FrameLayout categoryDock;
         final HorizontalScrollView scroll;
         final LinearLayout pillsRow;
-        final LinearLayout tuningButton;
+        final FrameLayout tuningButton;
         final ImageView tuningIcon;
-        final TextView tuningLabel;
-        final List<TextView> categoryTabs = new ArrayList<>();
+        final List<FrameLayout> categorySlots = new ArrayList<>();
+        final List<ImageView> categoryIcons = new ArrayList<>();
         final List<CategorySection> sections = new ArrayList<>();
         String[] categoryByPage = new String[0];
         String activeCategory;
@@ -88,28 +103,27 @@ final class FilterStripOverlay {
         View.OnLayoutChangeListener containerListener;
         View.OnLayoutChangeListener hintListener;
         StripCallbacks callbacks;
+        OrientationEventListener orientationListener;
+        int snappedDegrees = 0;
+        float iconRotation = 0f;
+        int lockedTopMargin = -1;
 
         BarHolder(LinearLayout root, FrameLayout categoryDock, HorizontalScrollView scroll,
-                  LinearLayout pillsRow, LinearLayout tuningButton, ImageView tuningIcon, TextView tuningLabel) {
+                  LinearLayout pillsRow, FrameLayout tuningButton, ImageView tuningIcon) {
             this.root = root;
             this.categoryDock = categoryDock;
             this.scroll = scroll;
             this.pillsRow = pillsRow;
             this.tuningButton = tuningButton;
             this.tuningIcon = tuningIcon;
-            this.tuningLabel = tuningLabel;
         }
     }
 
-    private static final int ICON_PALETTE = 1;
-    private static final int ICON_SLIDERS = 2;
-
     private static final Map<Activity, BarHolder> stripBars = Collections.synchronizedMap(new WeakHashMap<>());
-    private static Typeface mediumFont;
 
     private FilterStripOverlay() {}
 
-    /** 按逻辑页序（RTL 反转前）构建非空分组锚点。 */
+    /** 按逻辑页序构建非空分组锚点与图标映射。 */
     static CategoryMap buildCategories(List<?> logicalPages, boolean master, int customCount) {
         if (logicalPages == null || logicalPages.isEmpty()) {
             return new CategoryMap(Collections.emptyList(), new String[0]);
@@ -117,11 +131,13 @@ final class FilterStripOverlay {
         FilterCatalog catalog = FilterCatalog.get(master ? FilterScope.MASTER : FilterScope.NORMAL);
         int count = logicalPages.size();
         String[] byPage = new String[count];
-        Map<String, Integer> anchors = new LinkedHashMap<>();
+        Map<String, CategorySection> anchors = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
             String label;
+            int iconType;
             if (master && i < customCount) {
                 label = "自定义";
+                iconType = ICON_CUSTOM;
             } else {
                 String type = null;
                 try {
@@ -130,17 +146,14 @@ final class FilterStripOverlay {
                 }
                 FilterEntry entry = type == null ? null : catalog.find(type);
                 label = labelOf(entry);
+                iconType = iconOf(entry);
             }
             byPage[i] = label;
             if (!anchors.containsKey(label)) {
-                anchors.put(label, i);
+                anchors.put(label, new CategorySection(label, iconType, i));
             }
         }
-        List<CategorySection> sections = new ArrayList<>(anchors.size());
-        for (Map.Entry<String, Integer> entry : anchors.entrySet()) {
-            sections.add(new CategorySection(entry.getKey(), entry.getValue()));
-        }
-        return new CategoryMap(sections, byPage);
+        return new CategoryMap(new ArrayList<>(anchors.values()), byPage);
     }
 
     private static String labelOf(FilterEntry entry) {
@@ -158,7 +171,22 @@ final class FilterStripOverlay {
         }
     }
 
-    /** 在实时滤镜条上方展示一体式分组底座与调色盘/调参入口。 */
+    private static int iconOf(FilterEntry entry) {
+        if (entry == null || entry.category == null) return ICON_PRESET;
+        switch (entry.category) {
+            case CLASSIC: return ICON_CLASSIC;
+            case FUJI: return ICON_FUJI;
+            case LEICA: return ICON_LEICA;
+            case RICOH: return ICON_RICOH;
+            case FILM: return ICON_FILM;
+            case IMPORTED: return ICON_IMPORTED;
+            case PRESET:
+            default:
+                return ICON_PRESET;
+        }
+    }
+
+    /** 在实时滤镜条黑带槽位展示全图标化分组底座与调色盘/调参圆形按钮。 */
     static void showStripBar(Activity activity, View container, CategoryMap map, int currentPage,
                              boolean master, StripCallbacks callbacks) {
         if (activity == null || container == null) return;
@@ -167,10 +195,13 @@ final class FilterStripOverlay {
             if (content == null) return;
             BarHolder holder = ensureStripBar(activity, content);
             holder.callbacks = callbacks;
+            holder.lockedTopMargin = -1;
             holder.tuningIcon.setImageDrawable(new ActionIconDrawable(activity, master ? ICON_SLIDERS : ICON_PALETTE));
-            holder.tuningLabel.setText(master ? "调参" : "调色盘");
+            holder.tuningButton.setContentDescription(master ? "调参" : "调色盘");
             rebuildTabs(activity, holder, map, currentPage);
             bindContainerPosition(holder, content, container);
+            startOrientationTracking(activity, holder);
+            applyIconRotationInstant(holder);
             holder.root.bringToFront();
             holder.root.animate().cancel();
             if (holder.root.getVisibility() != View.VISIBLE) {
@@ -185,16 +216,17 @@ final class FilterStripOverlay {
         }
     }
 
-    /** 异步列表加载完成后刷新当前可见工具栏分组。 */
+    /** 异步列表加载完成后刷新当前可见分组图标。 */
     static void updateCategories(Activity activity, CategoryMap map, int currentPage) {
         if (activity == null || map == null) return;
         BarHolder holder = stripBars.get(activity);
         if (holder == null || holder.root.getVisibility() != View.VISIBLE) return;
         rebuildTabs(activity, holder, map, currentPage);
+        applyIconRotationInstant(holder);
         holder.root.post(() -> refreshGlassIfReady(holder.categoryDock));
     }
 
-    /** 实时更新当前居中滤镜对应的分组高亮。 */
+    /** 实时更新当前居中滤镜对应的分组图标高亮。 */
     static void highlightPage(Activity activity, int page) {
         if (activity == null) return;
         BarHolder holder = stripBars.get(activity);
@@ -205,11 +237,12 @@ final class FilterStripOverlay {
         applyActiveCategory(holder, category, true);
     }
 
-    /** 隐藏滤镜条上方悬浮栏。 */
+    /** 隐藏悬浮栏并停止方向传感监听。 */
     static void hideStripBar(Activity activity) {
         if (activity == null) return;
         BarHolder holder = stripBars.get(activity);
         if (holder == null) return;
+        stopOrientationTracking(holder);
         unbindContainerListener(holder);
         holder.root.animate().cancel();
         if (holder.root.getVisibility() == View.VISIBLE) {
@@ -219,6 +252,15 @@ final class FilterStripOverlay {
                 .withEndAction(() -> holder.root.setVisibility(View.GONE))
                 .start();
         }
+    }
+
+    /** 保持原厂「风格」文字不可见且保留其高度占位。 */
+    static void suppressEffectHint(View container) {
+        View hint = findEffectHint(container);
+        if (hint == null) return;
+        hint.animate().cancel();
+        hint.setAlpha(0f);
+        hint.setVisibility(View.INVISIBLE);
     }
 
     private static BarHolder ensureStripBar(Activity activity, FrameLayout content) {
@@ -240,7 +282,6 @@ final class FilterStripOverlay {
         root.setElevation(dp(activity, 6));
         root.setVisibility(View.GONE);
 
-        // 左侧占位容器用 weight=1 并靠左收紧包裹，使分组玻璃底座仅匹配实际文本宽度，不拉长留空
         LinearLayout leftSlot = new LinearLayout(activity);
         leftSlot.setOrientation(LinearLayout.HORIZONTAL);
         leftSlot.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -248,13 +289,13 @@ final class FilterStripOverlay {
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         root.addView(leftSlot, leftSlotLp);
 
-        int dockH = dp(activity, 30);
+        int barH = dp(activity, 34);
         FrameLayout categoryDock = new FrameLayout(activity);
-        int padDock = dp(activity, 2);
+        int padDock = dp(activity, 3);
         categoryDock.setPadding(padDock, padDock, padDock, padDock);
-        installGlassBinder(categoryDock, dockH / 2f);
+        installGlassBinder(categoryDock, barH / 2f);
         leftSlot.addView(categoryDock, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dockH));
+            ViewGroup.LayoutParams.WRAP_CONTENT, barH));
 
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
         scroll.setHorizontalScrollBarEnabled(false);
@@ -270,9 +311,16 @@ final class FilterStripOverlay {
         scroll.addView(pillsRow, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout tuningButton = buildActionPill(activity, ICON_PALETTE, "调色盘", dockH);
-        LinearLayout.LayoutParams tuningLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dockH);
+        FrameLayout tuningButton = new FrameLayout(activity);
+        installGlassBinder(tuningButton, barH / 2f);
+        ImageView tuningIcon = new ImageView(activity);
+        int iconSize = dp(activity, 16);
+        tuningIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(iconSize, iconSize);
+        iconLp.gravity = Gravity.CENTER;
+        tuningButton.addView(tuningIcon, iconLp);
+
+        LinearLayout.LayoutParams tuningLp = new LinearLayout.LayoutParams(barH, barH);
         tuningLp.setMarginStart(dp(activity, 8));
         root.addView(tuningButton, tuningLp);
 
@@ -281,9 +329,7 @@ final class FilterStripOverlay {
         barLp.gravity = Gravity.TOP | Gravity.START;
         content.addView(root, barLp);
 
-        ImageView tuningIcon = (ImageView) tuningButton.getChildAt(0);
-        TextView tuningLabel = (TextView) tuningButton.getChildAt(1);
-        BarHolder holder = new BarHolder(root, categoryDock, scroll, pillsRow, tuningButton, tuningIcon, tuningLabel);
+        BarHolder holder = new BarHolder(root, categoryDock, scroll, pillsRow, tuningButton, tuningIcon);
         tuningButton.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             if (holder.callbacks != null) holder.callbacks.onOpenTuning();
@@ -292,36 +338,10 @@ final class FilterStripOverlay {
         return holder;
     }
 
-    private static LinearLayout buildActionPill(Context ctx, int iconType, String label, int heightPx) {
-        LinearLayout pill = new LinearLayout(ctx);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER);
-        pill.setPadding(dp(ctx, 10), 0, dp(ctx, 11), 0);
-        installGlassBinder(pill, heightPx / 2f);
-
-        ImageView icon = new ImageView(ctx);
-        int iconSize = dp(ctx, 13);
-        icon.setImageDrawable(new ActionIconDrawable(ctx, iconType));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSize, iconSize);
-        iconLp.setMarginEnd(dp(ctx, 4));
-        pill.addView(icon, iconLp);
-
-        TextView text = new TextView(ctx);
-        text.setText(label);
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        text.setTypeface(mediumTypeface());
-        text.setTextColor(0xF5FFFFFF);
-        text.setSingleLine(true);
-        text.setIncludeFontPadding(false);
-        text.setGravity(Gravity.CENTER_VERTICAL);
-        pill.addView(text, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return pill;
-    }
-
     private static void rebuildTabs(Context ctx, BarHolder holder, CategoryMap map, int currentPage) {
         holder.pillsRow.removeAllViews();
-        holder.categoryTabs.clear();
+        holder.categorySlots.clear();
+        holder.categoryIcons.clear();
         holder.sections.clear();
         holder.categoryByPage = map != null ? map.categoryByPage : new String[0];
         holder.activeCategory = null;
@@ -332,28 +352,31 @@ final class FilterStripOverlay {
         if (!showCategories) return;
 
         holder.sections.addAll(map.sections);
-        int gap = dp(ctx, 1);
+        int slotSize = dp(ctx, 28);
+        int iconSize = dp(ctx, 16);
+        int gap = dp(ctx, 4);
         for (int i = 0; i < holder.sections.size(); i++) {
             final CategorySection section = holder.sections.get(i);
-            TextView tab = new TextView(ctx);
-            tab.setText(section.label);
-            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            tab.setSingleLine(true);
-            tab.setIncludeFontPadding(false);
-            tab.setGravity(Gravity.CENTER);
-            int padH = dp(ctx, 8);
-            tab.setPadding(padH, 0, padH, 0);
+            FrameLayout slot = new FrameLayout(ctx);
+            slot.setContentDescription(section.label);
 
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            if (i > 0) lp.setMarginStart(gap);
-            tab.setOnClickListener(v -> {
+            ImageView icon = new ImageView(ctx);
+            icon.setImageDrawable(new ActionIconDrawable(ctx, section.iconType));
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(iconSize, iconSize);
+            iconLp.gravity = Gravity.CENTER;
+            slot.addView(icon, iconLp);
+
+            LinearLayout.LayoutParams slotLp = new LinearLayout.LayoutParams(slotSize, slotSize);
+            if (i > 0) slotLp.setMarginStart(gap);
+            slot.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 applyActiveCategory(holder, section.label, true);
                 if (holder.callbacks != null) holder.callbacks.onJumpToPage(section.startIndex);
             });
-            holder.pillsRow.addView(tab, lp);
-            holder.categoryTabs.add(tab);
+            holder.pillsRow.addView(slot, slotLp);
+            holder.categorySlots.add(slot);
+            holder.categoryIcons.add(icon);
         }
 
         String currentCat = (currentPage >= 0 && currentPage < holder.categoryByPage.length)
@@ -364,41 +387,32 @@ final class FilterStripOverlay {
 
     private static void applyActiveCategory(BarHolder holder, String category, boolean smooth) {
         holder.activeCategory = category;
-        Context ctx = holder.root.getContext();
-        for (int i = 0; i < holder.sections.size() && i < holder.categoryTabs.size(); i++) {
+        for (int i = 0; i < holder.sections.size() && i < holder.categorySlots.size(); i++) {
             boolean active = category.equals(holder.sections.get(i).label);
-            TextView tab = holder.categoryTabs.get(i);
+            FrameLayout slot = holder.categorySlots.get(i);
+            ImageView icon = holder.categoryIcons.get(i);
             if (active) {
                 GradientDrawable bg = new GradientDrawable();
-                bg.setCornerRadius(dp(ctx, 13));
-                bg.setColor(0x3BFFFFFF);
-                tab.setBackground(bg);
-                tab.setTextColor(0xFFFFFFFF);
-                tab.setTypeface(mediumTypeface());
+                bg.setShape(GradientDrawable.OVAL);
+                bg.setColor(0x3DFFFFFF);
+                slot.setBackground(bg);
+                icon.setAlpha(1.0f);
                 holder.scroll.post(() -> {
                     int scrollW = holder.scroll.getWidth();
                     if (scrollW <= 0) return;
-                    int targetX = tab.getLeft() - (scrollW - tab.getWidth()) / 2;
+                    int targetX = slot.getLeft() - (scrollW - slot.getWidth()) / 2;
                     int clamped = Math.max(0, targetX);
                     if (smooth) holder.scroll.smoothScrollTo(clamped, 0);
                     else holder.scroll.scrollTo(clamped, 0);
                 });
             } else {
-                tab.setBackground(null);
-                tab.setTextColor(0xADFFFFFF);
-                tab.setTypeface(mediumTypeface());
+                slot.setBackground(null);
+                icon.setAlpha(0.68f);
             }
         }
     }
 
-    /** 保持原厂「风格」文字不可见且保留其高度占位。 */
-    static void suppressEffectHint(View container) {
-        View hint = findEffectHint(container);
-        if (hint == null) return;
-        hint.animate().cancel();
-        hint.setAlpha(0f);
-        hint.setVisibility(View.INVISIBLE);
-    }
+    // --- 未变换布局定位：完全隔离横屏旋转/平移引起的容器坐标漂移 ------------------------
 
     private static View findEffectHint(View container) {
         if (container == null) return null;
@@ -443,10 +457,6 @@ final class FilterStripOverlay {
     private static void updateBarPosition(BarHolder holder, FrameLayout content, View container) {
         if (!container.isAttachedToWindow() || !content.isAttachedToWindow()) return;
         Context ctx = content.getContext();
-        int[] locRoot = new int[2];
-        content.getLocationInWindow(locRoot);
-        int barH = holder.root.getHeight() > 0 ? holder.root.getHeight() : dp(ctx, 30);
-
         View hint = holder.hintRef.get();
         if (hint == null) hint = findEffectHint(container);
         if (hint != null) {
@@ -454,22 +464,123 @@ final class FilterStripOverlay {
             hint.setVisibility(View.INVISIBLE);
         }
 
-        int topMargin;
-        if (hint != null && hint.isAttachedToWindow() && hint.getHeight() > 0) {
-            int[] locHint = new int[2];
-            hint.getLocationInWindow(locHint);
-            int hintCenterY = (locHint[1] - locRoot[1]) + hint.getHeight() / 2;
-            topMargin = Math.max(dp(ctx, 52), hintCenterY - barH / 2 - dp(ctx, 4));
-        } else {
-            int[] locC = new int[2];
-            container.getLocationInWindow(locC);
-            topMargin = Math.max(dp(ctx, 52), (locC[1] - locRoot[1]) - dp(ctx, 5));
+        // 若原厂容器在横屏模式下被旋转或临时平移，保持已锁定的静态布局坐标不变
+        if ((Math.abs(container.getRotation()) > 1f || (hint != null && Math.abs(hint.getRotation()) > 1f))
+                && holder.lockedTopMargin >= 0) {
+            return;
         }
 
+        int barH = holder.root.getHeight() > 0 ? holder.root.getHeight() : dp(ctx, 34);
+        int topMargin = -1;
+        if (hint != null && hint.isAttachedToWindow() && hint.getHeight() > 0) {
+            int hintTop = untransformedTopInAncestor(hint, content);
+            if (hintTop >= 0) {
+                int hintCenterY = hintTop + hint.getHeight() / 2;
+                topMargin = Math.max(dp(ctx, 52), hintCenterY - barH / 2 - dp(ctx, 4));
+            }
+        }
+        if (topMargin < 0) {
+            int containerTop = untransformedTopInAncestor(container, content);
+            if (containerTop >= 0) {
+                topMargin = Math.max(dp(ctx, 52), containerTop - dp(ctx, 5));
+            } else {
+                int[] locRoot = new int[2];
+                int[] locC = new int[2];
+                content.getLocationInWindow(locRoot);
+                container.getLocationInWindow(locC);
+                topMargin = Math.max(dp(ctx, 52), (locC[1] - locRoot[1]) - dp(ctx, 5));
+            }
+        }
+
+        holder.lockedTopMargin = topMargin;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) holder.root.getLayoutParams();
         if (lp != null && lp.topMargin != topMargin) {
             lp.topMargin = topMargin;
             holder.root.setLayoutParams(lp);
+        }
+    }
+
+    /** 沿父视图链累加原始 getTop()，彻底忽略横屏旋转与动画 translationY。 */
+    private static int untransformedTopInAncestor(View target, View ancestor) {
+        int top = 0;
+        View cur = target;
+        while (cur != null && cur != ancestor) {
+            top += cur.getTop();
+            ViewParent p = cur.getParent();
+            if (!(p instanceof View)) return -1;
+            cur = (View) p;
+        }
+        return cur == ancestor ? top : -1;
+    }
+
+    // --- 方向感知：仅在滤镜条开启期间原地旋转图标 ------------------------------------------
+
+    private static void startOrientationTracking(Activity activity, final BarHolder holder) {
+        if (holder.orientationListener == null) {
+            holder.orientationListener = new OrientationEventListener(activity.getApplicationContext(), SensorManager.SENSOR_DELAY_UI) {
+                @Override public void onOrientationChanged(int orientation) {
+                    if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return;
+                    if (holder.root.getVisibility() != View.VISIBLE) return;
+                    int next = quantizeOrientation(orientation, holder.snappedDegrees);
+                    if (next == holder.snappedDegrees) return;
+                    holder.snappedDegrees = next;
+                    float target = (360 - next) % 360;
+                    animateAllIconsRotation(holder, target);
+                }
+            };
+        }
+        if (holder.orientationListener.canDetectOrientation()) {
+            holder.orientationListener.enable();
+        }
+    }
+
+    private static void stopOrientationTracking(BarHolder holder) {
+        if (holder.orientationListener != null) {
+            holder.orientationListener.disable();
+        }
+    }
+
+    /** 30 度滞回量化至 0 / 90 / 180 / 270，防止临界角抖动。 */
+    private static int quantizeOrientation(int orientation, int current) {
+        int hyst = 15;
+        if (current == 0 && (orientation >= 360 - 45 - hyst || orientation <= 45 + hyst)) return 0;
+        if (current == 90 && Math.abs(orientation - 90) <= 45 + hyst) return 90;
+        if (current == 180 && Math.abs(orientation - 180) <= 45 + hyst) return 180;
+        if (current == 270 && Math.abs(orientation - 270) <= 45 + hyst) return 270;
+        return ((orientation + 45) / 90 * 90) % 360;
+    }
+
+    private static void animateAllIconsRotation(BarHolder holder, float targetDeg) {
+        float nextRot = nearestRotation(holder.iconRotation, targetDeg);
+        holder.iconRotation = nextRot;
+        rotateView(holder.tuningIcon, nextRot, true);
+        for (ImageView icon : holder.categoryIcons) {
+            rotateView(icon, nextRot, true);
+        }
+    }
+
+    private static void applyIconRotationInstant(BarHolder holder) {
+        float target = (360 - holder.snappedDegrees) % 360;
+        float nextRot = nearestRotation(holder.iconRotation, target);
+        holder.iconRotation = nextRot;
+        rotateView(holder.tuningIcon, nextRot, false);
+        for (ImageView icon : holder.categoryIcons) {
+            rotateView(icon, nextRot, false);
+        }
+    }
+
+    private static float nearestRotation(float current, float targetDeg) {
+        float delta = ((targetDeg - current) % 360f + 540f) % 360f - 180f;
+        return current + delta;
+    }
+
+    private static void rotateView(View v, float rotation, boolean animate) {
+        if (v == null) return;
+        v.animate().cancel();
+        if (animate) {
+            v.animate().rotation(rotation).setDuration(220L).start();
+        } else {
+            v.setRotation(rotation);
         }
     }
 
@@ -567,36 +678,40 @@ final class FilterStripOverlay {
         return Math.max(1, Math.round(0.75f * ctx.getResources().getDisplayMetrics().density));
     }
 
-    private static Typeface mediumTypeface() {
-        if (mediumFont == null) {
-            mediumFont = Typeface.create(Typeface.DEFAULT, 500, false);
-        }
-        return mediumFont;
-    }
-
     private static int dp(Context ctx, int value) {
         return Math.round(value * ctx.getResources().getDisplayMetrics().density);
     }
 
-    /** 极简抗锯齿单色矢量图标，匹配相机顶栏与功能胶囊线宽比例。 */
+    /** 高辨识度极简矢量图标绘制器（零文字，匹配 ColorOS 相机线宽比例，仅徕卡居中点带品牌标识红）。 */
     private static final class ActionIconDrawable extends Drawable {
         private final int type;
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thinStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final float strokeWidth;
+        private final Paint leicaRed = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
 
         ActionIconDrawable(Context ctx, int type) {
             this.type = type;
             float d = ctx.getResources().getDisplayMetrics().density;
-            this.strokeWidth = Math.max(1.2f, 1.35f * d);
+            float sw = Math.max(1.25f, 1.4f * d);
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setColor(0xF5FFFFFF);
-            stroke.setStrokeWidth(strokeWidth);
+            stroke.setStrokeWidth(sw);
             stroke.setStrokeCap(Paint.Cap.ROUND);
             stroke.setStrokeJoin(Paint.Join.ROUND);
 
+            thinStroke.setStyle(Paint.Style.STROKE);
+            thinStroke.setColor(0xF5FFFFFF);
+            thinStroke.setStrokeWidth(Math.max(1.0f, 1.15f * d));
+            thinStroke.setStrokeCap(Paint.Cap.ROUND);
+            thinStroke.setStrokeJoin(Paint.Join.ROUND);
+
             fill.setStyle(Paint.Style.FILL);
             fill.setColor(0xF5FFFFFF);
+
+            leicaRed.setStyle(Paint.Style.FILL);
+            leicaRed.setColor(0xFFE53935);
         }
 
         @Override public void draw(Canvas canvas) {
@@ -608,37 +723,163 @@ final class FilterStripOverlay {
             float cx = b.centerX();
             float cy = b.centerY();
 
-            if (type == ICON_PALETTE) {
-                float r = s * 0.40f;
-                canvas.drawCircle(cx, cy, r, stroke);
-                canvas.drawCircle(cx - r * 0.36f, cy - r * 0.24f, s * 0.085f, fill);
-                canvas.drawCircle(cx + r * 0.34f, cy - r * 0.16f, s * 0.075f, fill);
-                canvas.drawCircle(cx - r * 0.12f, cy + r * 0.34f, s * 0.075f, fill);
-            } else {
-                float left = cx - s * 0.38f;
-                float right = cx + s * 0.38f;
-                float y1 = cy - s * 0.20f;
-                float y2 = cy + s * 0.20f;
-                float k1 = cx + s * 0.12f;
-                float k2 = cx - s * 0.12f;
-                float kr = s * 0.095f;
-                canvas.drawLine(left, y1, k1 - kr, y1, stroke);
-                canvas.drawLine(k1 + kr, y1, right, y1, stroke);
-                canvas.drawCircle(k1, y1, kr, stroke);
-                canvas.drawLine(left, y2, k2 - kr, y2, stroke);
-                canvas.drawLine(k2 + kr, y2, right, y2, stroke);
-                canvas.drawCircle(k2, y2, kr, stroke);
+            switch (type) {
+                case ICON_PALETTE: {
+                    float r = s * 0.39f;
+                    canvas.drawCircle(cx, cy, r, stroke);
+                    canvas.drawCircle(cx - r * 0.36f, cy - r * 0.24f, s * 0.085f, fill);
+                    canvas.drawCircle(cx + r * 0.34f, cy - r * 0.16f, s * 0.075f, fill);
+                    canvas.drawCircle(cx - r * 0.12f, cy + r * 0.34f, s * 0.075f, fill);
+                    break;
+                }
+                case ICON_SLIDERS: {
+                    float left = cx - s * 0.38f;
+                    float right = cx + s * 0.38f;
+                    float y1 = cy - s * 0.20f;
+                    float y2 = cy + s * 0.20f;
+                    float k1 = cx + s * 0.12f;
+                    float k2 = cx - s * 0.12f;
+                    float kr = s * 0.095f;
+                    canvas.drawLine(left, y1, k1 - kr, y1, stroke);
+                    canvas.drawLine(k1 + kr, y1, right, y1, stroke);
+                    canvas.drawCircle(k1, y1, kr, stroke);
+                    canvas.drawLine(left, y2, k2 - kr, y2, stroke);
+                    canvas.drawLine(k2 + kr, y2, right, y2, stroke);
+                    canvas.drawCircle(k2, y2, kr, stroke);
+                    break;
+                }
+                case ICON_CUSTOM: {
+                    // 五角星（自定义预设）
+                    path.reset();
+                    float outerR = s * 0.42f;
+                    float innerR = s * 0.18f;
+                    for (int i = 0; i < 10; i++) {
+                        double angle = Math.toRadians(-90 + i * 36.0);
+                        float r = (i % 2 == 0) ? outerR : innerR;
+                        float x = cx + (float) (r * Math.cos(angle));
+                        float y = cy + (float) (r * Math.sin(angle));
+                        if (i == 0) path.moveTo(x, y);
+                        else path.lineTo(x, y);
+                    }
+                    path.close();
+                    canvas.drawPath(path, stroke);
+                    break;
+                }
+                case ICON_PRESET: {
+                    // 2x2 圆角方格（预置滤镜）
+                    float cell = s * 0.30f;
+                    float gap = s * 0.12f;
+                    float cr = s * 0.07f;
+                    float left = cx - gap / 2f - cell;
+                    float right = cx + gap / 2f;
+                    float top = cy - gap / 2f - cell;
+                    float bottom = cy + gap / 2f;
+                    canvas.drawRoundRect(new RectF(left, top, left + cell, top + cell), cr, cr, thinStroke);
+                    canvas.drawRoundRect(new RectF(right, top, right + cell, top + cell), cr, cr, thinStroke);
+                    canvas.drawRoundRect(new RectF(left, bottom, left + cell, bottom + cell), cr, cr, thinStroke);
+                    canvas.drawRoundRect(new RectF(right, bottom, right + cell, bottom + cell), cr, cr, thinStroke);
+                    break;
+                }
+                case ICON_CLASSIC: {
+                    // 极简复古旁轴相机轮廓（旧版经典）
+                    float bw = s * 0.78f;
+                    float bh = s * 0.56f;
+                    RectF body = new RectF(cx - bw / 2f, cy - bh / 2f + s * 0.05f, cx + bw / 2f, cy + bh / 2f + s * 0.05f);
+                    canvas.drawRoundRect(body, s * 0.09f, s * 0.09f, thinStroke);
+                    canvas.drawCircle(cx, body.centerY(), s * 0.145f, thinStroke);
+                    // 顶部小取景隆起
+                    canvas.drawLine(cx - s * 0.14f, body.top, cx - s * 0.09f, body.top - s * 0.11f, thinStroke);
+                    canvas.drawLine(cx - s * 0.09f, body.top - s * 0.11f, cx + s * 0.09f, body.top - s * 0.11f, thinStroke);
+                    canvas.drawLine(cx + s * 0.09f, body.top - s * 0.11f, cx + s * 0.14f, body.top, thinStroke);
+                    break;
+                }
+                case ICON_FUJI: {
+                    // 富士山双折雪线剪影（富士）
+                    path.reset();
+                    float base = cy + s * 0.28f;
+                    float top = cy - s * 0.24f;
+                    path.moveTo(cx - s * 0.42f, base);
+                    path.lineTo(cx - s * 0.12f, top);
+                    path.lineTo(cx + s * 0.12f, top);
+                    path.lineTo(cx + s * 0.42f, base);
+                    path.close();
+                    canvas.drawPath(path, stroke);
+                    // 锯齿雪线
+                    path.reset();
+                    path.moveTo(cx - s * 0.20f, cy - s * 0.04f);
+                    path.lineTo(cx - s * 0.08f, cy + s * 0.03f);
+                    path.lineTo(cx, cy - s * 0.04f);
+                    path.lineTo(cx + s * 0.08f, cy + s * 0.03f);
+                    path.lineTo(cx + s * 0.20f, cy - s * 0.04f);
+                    canvas.drawPath(path, thinStroke);
+                    break;
+                }
+                case ICON_LEICA: {
+                    // 徕卡标志外圈与正中红标圆点
+                    canvas.drawCircle(cx, cy, s * 0.37f, stroke);
+                    canvas.drawCircle(cx, cy, s * 0.17f, leicaRed);
+                    break;
+                }
+                case ICON_RICOH: {
+                    // 理光 GR 四角街拍取景框与中心对焦点
+                    float e = s * 0.36f;
+                    float leg = s * 0.19f;
+                    // 左上
+                    canvas.drawLine(cx - e, cy - e + leg, cx - e, cy - e, stroke);
+                    canvas.drawLine(cx - e, cy - e, cx - e + leg, cy - e, stroke);
+                    // 右上
+                    canvas.drawLine(cx + e - leg, cy - e, cx + e, cy - e, stroke);
+                    canvas.drawLine(cx + e, cy - e, cx + e, cy - e + leg, stroke);
+                    // 左下
+                    canvas.drawLine(cx - e, cy + e - leg, cx - e, cy + e, stroke);
+                    canvas.drawLine(cx - e, cy + e, cx - e + leg, cy + e, stroke);
+                    // 右下
+                    canvas.drawLine(cx + e - leg, cy + e, cx + e, cy + e, stroke);
+                    canvas.drawLine(cx + e, cy + e, cx + e, cy + e - leg, stroke);
+                    canvas.drawCircle(cx, cy, s * 0.075f, fill);
+                    break;
+                }
+                case ICON_FILM: {
+                    // 35mm 胶片齿孔画幅（胶片模拟）
+                    RectF frame = new RectF(cx - s * 0.39f, cy - s * 0.29f, cx + s * 0.39f, cy + s * 0.29f);
+                    canvas.drawRoundRect(frame, s * 0.06f, s * 0.06f, thinStroke);
+                    float topY = frame.top + s * 0.10f;
+                    float botY = frame.bottom - s * 0.10f;
+                    canvas.drawLine(frame.left, topY, frame.right, topY, thinStroke);
+                    canvas.drawLine(frame.left, botY, frame.right, botY, thinStroke);
+                    for (int k = -1; k <= 1; k++) {
+                        float x = cx + k * s * 0.21f;
+                        canvas.drawLine(x, frame.top, x, topY, thinStroke);
+                        canvas.drawLine(x, botY, x, frame.bottom, thinStroke);
+                    }
+                    break;
+                }
+                case ICON_IMPORTED:
+                default: {
+                    // 导入箭头托盘
+                    canvas.drawLine(cx, cy - s * 0.34f, cx, cy + s * 0.16f, stroke);
+                    canvas.drawLine(cx - s * 0.16f, cy + s * 0.01f, cx, cy + s * 0.18f, stroke);
+                    canvas.drawLine(cx + s * 0.16f, cy + s * 0.01f, cx, cy + s * 0.18f, stroke);
+                    canvas.drawLine(cx - s * 0.33f, cy + s * 0.26f, cx - s * 0.33f, cy + s * 0.35f, stroke);
+                    canvas.drawLine(cx - s * 0.33f, cy + s * 0.35f, cx + s * 0.33f, cy + s * 0.35f, stroke);
+                    canvas.drawLine(cx + s * 0.33f, cy + s * 0.35f, cx + s * 0.33f, cy + s * 0.26f, stroke);
+                    break;
+                }
             }
         }
 
         @Override public void setAlpha(int alpha) {
             stroke.setAlpha(alpha);
+            thinStroke.setAlpha(alpha);
             fill.setAlpha(alpha);
+            leicaRed.setAlpha(alpha);
         }
 
         @Override public void setColorFilter(ColorFilter colorFilter) {
             stroke.setColorFilter(colorFilter);
+            thinStroke.setColorFilter(colorFilter);
             fill.setColorFilter(colorFilter);
+            leicaRed.setColorFilter(colorFilter);
         }
 
         @Override public int getOpacity() {
