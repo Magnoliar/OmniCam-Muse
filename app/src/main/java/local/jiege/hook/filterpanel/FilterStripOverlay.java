@@ -60,6 +60,7 @@ final class FilterStripOverlay {
     interface StripCallbacks {
         void onJumpToPage(int page);
         void onOpenTuning();
+        void onBarBoundsChanged(ViewGroup host, int barTop, int barHeight, boolean visible);
     }
 
     static final class CategorySection {
@@ -157,6 +158,28 @@ final class FilterStripOverlay {
         return new CategoryMap(new ArrayList<>(anchors.values()), byPage);
     }
 
+    /** 按过滤类型列表预构建分组锚点（用于在 preset 尚未同步前首帧展示分类胶囊）。 */
+    static CategoryMap buildCategoriesFromTypes(List<String> types, boolean master) {
+        if (types == null || types.isEmpty()) {
+            return new CategoryMap(Collections.emptyList(), new String[0]);
+        }
+        FilterCatalog catalog = FilterCatalog.get(master ? FilterScope.MASTER : FilterScope.NORMAL);
+        int count = types.size();
+        String[] byPage = new String[count];
+        Map<String, CategorySection> anchors = new LinkedHashMap<>();
+        for (int i = 0; i < count; i++) {
+            String type = types.get(i);
+            FilterEntry entry = type == null ? null : catalog.find(type);
+            String label = labelOf(entry);
+            int iconType = iconOf(entry);
+            byPage[i] = label;
+            if (!anchors.containsKey(label)) {
+                anchors.put(label, new CategorySection(label, iconType, i));
+            }
+        }
+        return new CategoryMap(new ArrayList<>(anchors.values()), byPage);
+    }
+
     private static String labelOf(FilterEntry entry) {
         if (entry == null || entry.category == null) return "预置";
         switch (entry.category) {
@@ -235,6 +258,11 @@ final class FilterStripOverlay {
         if (holder == null || holder.root.getVisibility() != View.VISIBLE) return;
         rebuildTabs(activity, holder, map, currentPage);
         applyIconRotationInstant(holder);
+        ViewGroup host = holder.hostRef.get();
+        View container = holder.containerRef.get();
+        if (host != null && container != null) {
+            updateBarPosition(holder, host, container);
+        }
     }
 
     /** 实时更新当前居中滤镜对应的分组图标高亮。 */
@@ -545,6 +573,9 @@ final class FilterStripOverlay {
             }
         }
         holder.root.bringToFront();
+        if (holder.callbacks != null && holder.root.getVisibility() == View.VISIBLE) {
+            holder.callbacks.onBarBoundsChanged(host, topMargin, barH, true);
+        }
 
         if (hostW != holder.lastHostW || hostH != holder.lastHostH) {
             holder.lastHostW = hostW;
@@ -555,7 +586,7 @@ final class FilterStripOverlay {
     }
 
     /** 沿父视图链累加原始 getLeft()/getTop()，彻底忽略临时旋转与动画偏移。 */
-    private static int untransformedOffsetInAncestor(View target, View ancestor, boolean horizontal) {
+    static int untransformedOffsetInAncestor(View target, View ancestor, boolean horizontal) {
         int offset = 0;
         View cur = target;
         while (cur != null && cur != ancestor) {

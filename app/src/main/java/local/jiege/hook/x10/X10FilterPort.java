@@ -22,6 +22,7 @@ import local.jiege.hook.common.ModeName;
 import local.jiege.hook.common.Settings;
 import local.jiege.settings.ModuleSettings;
 import local.jiege.hook.common.Symbols;
+import local.jiege.hook.masterfilter.MasterPresets;
 
 /**
  * X10 port: the X10 filters 清透 (qing_tou.bin) and 琥珀 (hu_po.bin), and the X10 palette.
@@ -78,7 +79,11 @@ public final class X10FilterPort {
             XposedBridge.hookMethod(symbols.method("FilterPresenter.styleCount"), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam x) throws Throwable {
                     List<?> styles = (List<?>) symbols.call("FilterPresenter.types", x.thisObject);
-                    x.setResult(styles.size());
+                    int count = styles == null ? 0 : styles.size();
+                    if ("professional".equals(symbols.get("FeaturePresenter.modeName", x.thisObject))) {
+                        count += MasterPresets.customCountCurrent();
+                    }
+                    x.setResult(count);
                 }
             });
         } catch (Throwable t) { XposedBridge.log(TAG + ": style switch count hook failed " + t); }

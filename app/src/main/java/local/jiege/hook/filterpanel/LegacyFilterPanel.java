@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.Interpolator;
 import de.robv.android.xposed.XC_MethodHook;
@@ -93,6 +94,21 @@ public final class LegacyFilterPanel {
     private static final Set<Object> ownItems = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static int pendingPage = -1;
+    /** 上一次大师滤镜条重建签名，用于异步通知幂等去重防递归。 */
+    private static int lastMasterReloadSignature = 0;
+    /** 当前被上移的原厂控制区容器与主快门引用。 */
+    private static WeakReference<View> elevatedPanelRef = new WeakReference<>(null);
+    private static WeakReference<View> elevatedShutterRef = new WeakReference<>(null);
+    private static boolean shutterElevated;
+    private static float lastShutterTranslationY = Float.NaN;
+    private static Runnable paletteHandoffFallback;
+    /** 仅在主快门 ACTION_DOWN 同步分发期间为 true，使 onShutterButtonDown 走原厂调色盘同款不撤销快路径。 */
+    private static final ThreadLocal<Boolean> inShutterDown = new ThreadLocal<>();
+    /** 普通/人像/超清模式下由本类兜底隐藏的变焦条引用。 */
+    private static WeakReference<View> hiddenExtraZoomRef = new WeakReference<>(null);
+    private static final int SHUTTER_GAP_DP = 14;
+    private static final int SHUTTER_TOP_SAFE_DP = 88;
+    private static final long PALETTE_HANDOFF_FALLBACK_MS = 380L;
 
     private LegacyFilterPanel() {}
 
@@ -107,8 +123,11 @@ public final class LegacyFilterPanel {
         Log.guard(TAG, "hide effect hint", () -> hookEffectHint(symbols));
         Log.guard(TAG, "menu hide", () -> hookHide(symbols, classLoader));
         Log.guard(TAG, "preview tap", () -> hookPreviewTap(symbols));
+        Log.guard(TAG, "shutter elevation", () -> hookShutterElevation(symbols, classLoader));
+        Log.guard(TAG, "activity pause guard", LegacyFilterPanel::hookActivityPause);
         Log.guard(TAG, "strip input tone", () -> hookStripTone(classLoader));
         Log.guard(TAG, "strip draw window", () -> hookDrawWindow(symbols, classLoader));
+        MasterPresets.setOnRebuiltListener(LegacyFilterPanel::onMasterPresetsUpdated);
     }
 
     /** FilterPresenter, the beauty menu UI, the effect panel, the control UI, and Master CaptureParamView per activity. */
@@ -334,6 +353,18 @@ public final class LegacyFilterPanel {
         symbols.set("FilterPresenter.paletteList", presenter, Boolean.TRUE);
         shown = false;
         opening = true;
+        List<String> masterTypes = null;
+        if (master) {
+            lastMasterReloadSignature = 0;
+            try {
+                @SuppressWarnings("unchecked")
+                List<String> types = (List<String>) symbols.call("FilterPresenter.types", presenter);
+                masterTypes = types;
+                MasterPresets.ensureSyncedAndList(symbols, types);
+            } catch (Throwable error) {
+                Log.e(TAG, "pre-open master preset sync failed", error);
+            }
+        }
         try {
             if (!master) {
                 // the filter entry's tap past its beauty checks: menu type 3, animated
@@ -353,7 +384,7 @@ public final class LegacyFilterPanel {
             opening = false;
         }
         if (!shown) {
-            close(menuOf(symbols, presenter), true);
+            close(menuOf(symbols, presenter), true, false);
             Log.i(TAG, "strip not opened, the filter entry refused");
             return false;
         }
@@ -362,9 +393,16 @@ public final class LegacyFilterPanel {
         View container = (View) Reflection.findFieldByType(menu, CONTAINER);
         if (container != null) {
             FilterStripOverlay.suppressEffectHint(container);
-            FilterStripOverlay.CategoryMap map = currentCategories != null
-                ? currentCategories
-                : (master ? lastMasterCategories : lastNormalCategories);
+            FilterStripOverlay.CategoryMap map = currentCategories;
+            if (map == null || (master && map.sections.size() <= 1)) {
+                if (master && lastMasterCategories != null && lastMasterCategories.sections.size() > 1) {
+                    map = lastMasterCategories;
+                } else if (master && masterTypes != null && !masterTypes.isEmpty()) {
+                    map = FilterStripOverlay.buildCategoriesFromTypes(masterTypes, true);
+                } else if (!master) {
+                    map = lastNormalCategories;
+                }
+            }
             FilterStripOverlay.showStripBar(activity, container, map, page, master,
                 new FilterStripOverlay.StripCallbacks() {
                     @Override public void onJumpToPage(int targetPage) {
@@ -373,6 +411,12 @@ public final class LegacyFilterPanel {
 
                     @Override public void onOpenTuning() {
                         switchStripToTuning(activity);
+                    }
+
+                    @Override public void onBarBoundsChanged(ViewGroup host, int barTop, int barHeight, boolean visible) {
+                        if (open == presenter && visible) {
+                            elevateShutterAboveBar(activity, host, barTop, barHeight, !shutterElevated);
+                        }
                     }
                 });
         }
@@ -416,7 +460,8 @@ public final class LegacyFilterPanel {
             Object menu = menuOf(symbols, presenter);
             FilterStripOverlay.hideStripBar(activity);
             symbols.call("FilterMenu.hideAnimated", menu, Boolean.FALSE);
-            close(menu, false);
+            // 普通/人像/超清切调色盘时保持当前上移偏移，交给原厂 J8 弹簧无缝接力
+            close(menu, false, !wasMaster);
             if (!wasMaster) {
                 // 美颜底座本身已展开（控件已隐藏），直接由 FilterPresenter.showMenu(true) 切入调色盘视图
                 main.post(() -> {
@@ -424,6 +469,7 @@ public final class LegacyFilterPanel {
                         Symbols.get().call("FilterPresenter.showMenu", presenter, Boolean.TRUE);
                     } catch (Throwable error) {
                         Log.e(TAG, "open palette from strip failed", error);
+                        restoreShutterPosition(true, false);
                     }
                 });
             } else if (button != null) {
@@ -557,6 +603,13 @@ public final class LegacyFilterPanel {
             sideShutter = side != null && side.getVisibility() == View.VISIBLE;
             sideShutterEnabled = side == null || side.isEnabled();
             collectAndHideMasterViews(captureParamView);
+            View zoomBar = findCameraView(activity, "zoom_seek_bar_container");
+            if (zoomBar != null && zoomBar.isAttachedToWindow() && zoomBar.getVisibility() == View.VISIBLE
+                && !hiddenMasterViews.contains(zoomBar)) {
+                hiddenMasterViews.add(zoomBar);
+                zoomBar.animate().cancel();
+                zoomBar.setVisibility(View.INVISIBLE);
+            }
         }
 
         private void collectAndHideMasterViews(Object captureParamView) {
@@ -601,6 +654,7 @@ public final class LegacyFilterPanel {
         Object captureParamView = of(captureParamViews, activity);
         hiddenControls = new HiddenControls(control, activity, (View) symbols.get("ControlUi.sideShutterView", control), captureParamView);
         symbols.call("ControlUi.hideControls", control, Boolean.TRUE);
+        keepMainShutterVisible(activity);
     }
 
     private static void restoreControls(Symbols symbols, boolean animate) throws Throwable {
@@ -627,6 +681,227 @@ public final class LegacyFilterPanel {
         if (hidden.switchCamera) symbols.call("ControlUi.switchCamera", control, View.VISIBLE, anim);
         if (hidden.sideShutter) symbols.call("ControlUi.sideShutter", control, View.VISIBLE);
         symbols.call("ControlUi.sideShutterEnabled", control, hidden.sideShutterEnabled);
+    }
+
+    /** 保活主快门可见性并拦截滤镜条开启期间的隐藏指令，同时在快门按下前冲刷待提交页码。 */
+    private static void hookShutterElevation(final Symbols symbols, ClassLoader classLoader) {
+        XposedBridge.hookMethod(symbols.method("ControlUi.mainShutter"), new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if ((open != null || opening) && ((Integer) param.args[0]) != View.VISIBLE) {
+                    param.setResult(null);
+                }
+            }
+        });
+        XposedBridge.hookMethod(symbols.method("ControlUi.mainShutterAnimated"), new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if ((open != null || opening) && ((Integer) param.args[0]) != View.VISIBLE) {
+                    param.setResult(null);
+                }
+            }
+        });
+        XposedBridge.hookMethod(symbols.method("ControlUi.hideControls"), new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (open == null && !opening) return;
+                keepMainShutterVisible(openActivity.get());
+            }
+        });
+        Class<?> mainShutterClass = XposedHelpers.findClass("com.oplus.camera.control.MainShutterButton", classLoader);
+        XposedHelpers.findAndHookMethod(mainShutterClass, "onTouchEvent", MotionEvent.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                Object presenter = open;
+                if (presenter == null) return;
+                MotionEvent ev = (MotionEvent) param.args[0];
+                if (ev == null || ev.getActionMasked() != MotionEvent.ACTION_DOWN) return;
+                inShutterDown.set(Boolean.TRUE);
+                if (pendingPage >= 0) {
+                    int page = pendingPage;
+                    pendingPage = -1;
+                    try {
+                        selectPage(symbols, presenter, page);
+                    } catch (Throwable error) {
+                        Log.e(TAG, "flush pending page before shutter failed", error);
+                    }
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                inShutterDown.remove();
+            }
+        });
+    }
+
+    /** 页面暂停时强制无动画归位控制区，防止退后台或切应用残留偏移。 */
+    private static void hookActivityPause() {
+        XposedHelpers.findAndHookMethod(Activity.class, "onPause", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (openActivity.get() == param.thisObject && (shutterElevated || elevatedPanelRef.get() != null)) {
+                    restoreShutterPosition(false, false);
+                }
+            }
+        });
+    }
+
+    private static void keepMainShutterVisible(Activity activity) {
+        if (activity == null) return;
+        View shutter = findCameraView(activity, "shutter_button");
+        if (shutter == null) return;
+        shutter.animate().cancel();
+        shutter.clearAnimation();
+        shutter.setVisibility(View.VISIBLE);
+        shutter.setAlpha(1f);
+        shutter.setEnabled(true);
+        shutter.setClickable(true);
+    }
+
+    private static View findCameraView(Activity activity, String name) {
+        if (activity == null) return null;
+        int id = activity.getResources().getIdentifier(name, "id", CAMERA);
+        return id == 0 ? null : activity.findViewById(id);
+    }
+
+    /** 按悬浮栏未变换顶边动态计算并上移原厂控制区容器，确保真实主快门处于取景框上方且无重叠。 */
+    private static void elevateShutterAboveBar(Activity activity, ViewGroup host, int barTop, int barHeight, boolean animate) {
+        if (activity == null || host == null) return;
+        View panel = findCameraView(activity, "control_panel_layout");
+        View shutter = findCameraView(activity, "shutter_button");
+        if (panel == null || shutter == null || !panel.isAttachedToWindow() || !shutter.isAttachedToWindow()) return;
+        if (shutter.getHeight() <= 0) {
+            shutter.post(() -> {
+                if (open != null) elevateShutterAboveBar(activity, host, barTop, barHeight, animate);
+            });
+            return;
+        }
+        cancelPaletteHandoffFallback();
+        keepMainShutterVisible(activity);
+        if (!openMaster) {
+            View zoomBar = findCameraView(activity, "zoom_seek_bar_container");
+            if (zoomBar != null && zoomBar.isAttachedToWindow()
+                && zoomBar.getVisibility() == View.VISIBLE && zoomBar.getAlpha() > 0.05f) {
+                hiddenExtraZoomRef = new WeakReference<>(zoomBar);
+                zoomBar.animate().cancel();
+                zoomBar.setVisibility(View.INVISIBLE);
+            }
+        }
+
+        int shutterTopInHost = FilterStripOverlay.untransformedOffsetInAncestor(shutter, host, false);
+        int effectiveBarTop = barTop;
+        if (shutterTopInHost < 0) {
+            View content = activity.findViewById(android.R.id.content);
+            if (content == null) return;
+            shutterTopInHost = FilterStripOverlay.untransformedOffsetInAncestor(shutter, content, false);
+            int hostTopInContent = FilterStripOverlay.untransformedOffsetInAncestor(host, content, false);
+            if (shutterTopInHost < 0 || hostTopInContent < 0) return;
+            effectiveBarTop = hostTopInContent + barTop;
+        }
+        int shutterBottom = shutterTopInHost + shutter.getHeight();
+        int gapPx = dp(activity, SHUTTER_GAP_DP);
+        int minTopPx = dp(activity, SHUTTER_TOP_SAFE_DP);
+        float targetTy = (effectiveBarTop - gapPx) - shutterBottom;
+        targetTy = Math.min(0f, targetTy);
+        if (shutterTopInHost + targetTy < minTopPx) {
+            targetTy = Math.min(0f, minTopPx - shutterTopInHost);
+        }
+        if (!shutterElevated || Math.abs(targetTy - lastShutterTranslationY) > 1.5f) {
+            elevatedPanelRef = new WeakReference<>(panel);
+            elevatedShutterRef = new WeakReference<>(shutter);
+            shutterElevated = true;
+            lastShutterTranslationY = targetTy;
+            panel.animate().cancel();
+            if (animate) {
+                panel.animate()
+                    .translationY(targetTy)
+                    .setDuration(220L)
+                    .setInterpolator(new DecelerateInterpolator(2.0f))
+                    .start();
+            } else {
+                panel.setTranslationY(targetTy);
+            }
+            Log.i(TAG, "shutter elevated ty=" + Math.round(targetTy)
+                + " barTop=" + effectiveBarTop + " shutterBottom=" + shutterBottom);
+        }
+    }
+
+    private static void cancelPaletteHandoffFallback() {
+        if (paletteHandoffFallback != null) {
+            main.removeCallbacks(paletteHandoffFallback);
+            paletteHandoffFallback = null;
+        }
+    }
+
+    private static void restoreShutterPosition(boolean animate, boolean handoffToPalette) {
+        cancelPaletteHandoffFallback();
+        if (!handoffToPalette) {
+            View extraZoom = hiddenExtraZoomRef.get();
+            hiddenExtraZoomRef.clear();
+            if (extraZoom != null && extraZoom.isAttachedToWindow()) {
+                extraZoom.animate().cancel();
+                if (animate) {
+                    extraZoom.setAlpha(0f);
+                    extraZoom.setVisibility(View.VISIBLE);
+                    extraZoom.animate().alpha(1f).setDuration(CONTROLS_ANIMATION).start();
+                } else {
+                    extraZoom.setAlpha(1f);
+                    extraZoom.setVisibility(View.VISIBLE);
+                }
+            }
+        } else {
+            hiddenExtraZoomRef.clear();
+        }
+        final View panel = elevatedPanelRef.get();
+        if (handoffToPalette) {
+            shutterElevated = false;
+            final float handedOffTy = panel == null ? 0f : panel.getTranslationY();
+            lastShutterTranslationY = Float.NaN;
+            if (panel != null) {
+                paletteHandoffFallback = () -> {
+                    paletteHandoffFallback = null;
+                    if (open != null) return;
+                    if (!panel.isAttachedToWindow()) {
+                        elevatedPanelRef.clear();
+                        elevatedShutterRef.clear();
+                        return;
+                    }
+                    // 若调色盘未接管并保持同一偏移且调色盘根视图不可见，则安全归零
+                    if (Math.abs(panel.getTranslationY() - handedOffTy) < 1.5f && Math.abs(handedOffTy) > 1f) {
+                        Activity act = activityOf(panel.getContext());
+                        View paletteRoot = findCameraView(act, "palette_panel_view");
+                        boolean paletteShown = paletteRoot != null && paletteRoot.isShown();
+                        if (!paletteShown) {
+                            panel.animate().cancel();
+                            panel.animate()
+                                .translationY(0f)
+                                .setDuration(200L)
+                                .setInterpolator(new DecelerateInterpolator(2.0f))
+                                .start();
+                            Log.i(TAG, "palette handoff fallback restored shutter ty=0");
+                        }
+                    }
+                    elevatedPanelRef.clear();
+                    elevatedShutterRef.clear();
+                };
+                main.postDelayed(paletteHandoffFallback, PALETTE_HANDOFF_FALLBACK_MS);
+            }
+            return;
+        }
+        shutterElevated = false;
+        lastShutterTranslationY = Float.NaN;
+        elevatedPanelRef.clear();
+        elevatedShutterRef.clear();
+        if (panel == null) return;
+        panel.animate().cancel();
+        if (animate && panel.isAttachedToWindow()) {
+            panel.animate()
+                .translationY(0f)
+                .setDuration(200L)
+                .setInterpolator(new DecelerateInterpolator(2.0f))
+                .start();
+        } else {
+            panel.setTranslationY(0f);
+        }
+    }
+
+    private static int dp(Context ctx, int value) {
+        return Math.round(value * ctx.getResources().getDisplayMetrics().density);
     }
 
     /** The strip's items are drawn from the preview stream; ask for basic tone conversion in master mode. */
@@ -685,6 +960,10 @@ public final class LegacyFilterPanel {
         Class<?> base = symbols.cls("EffectPanelBase");
         XposedHelpers.findAndHookMethod(base, "isExpanded", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (open != null && inShutterDown.get() != null) {
+                    param.setResult(Boolean.FALSE);
+                    return;
+                }
                 if (open != null && param.thisObject == expandedPanel.get()) param.setResult(Boolean.TRUE);
             }
         });
@@ -729,6 +1008,10 @@ public final class LegacyFilterPanel {
     }
 
     private static void close(Object menu, boolean animateControls) {
+        close(menu, animateControls, false);
+    }
+
+    private static void close(Object menu, boolean animateControls, boolean handoffToPalette) {
         Object presenter = open;
         if (presenter == null) return;
         try {
@@ -739,12 +1022,14 @@ public final class LegacyFilterPanel {
         }
         Activity activity = openActivity.get();
         FilterStripOverlay.hideStripBar(activity);
+        restoreShutterPosition(animateControls, handoffToPalette);
         open = null;
         openActivity = new WeakReference<>(null);
         currentCategories = null;
         currentTotal = 0;
         currentReversed = false;
         pendingPage = -1;
+        lastMasterReloadSignature = 0;
         Object panel = expandedPanel.get();
         expandedPanel = new WeakReference<>(null);
         if (panel != null) {
@@ -783,16 +1068,25 @@ public final class LegacyFilterPanel {
                     ArrayList<Object> pages;
                     int customCount = 0;
                     if (openMaster) {
-                        List<Object> presets = MasterPresets.list();
+                        @SuppressWarnings("unchecked")
+                        List<String> masterTypes = (List<String>) symbols.call("FilterPresenter.types", presenter);
+                        List<Object> presets = MasterPresets.ensureSyncedAndList(symbols, masterTypes);
                         customCount = MasterPresets.customCount(presets);
                         pages = presetItems(symbols, presenter, items, presets, classLoader);
+                        lastMasterReloadSignature = pages.size() * 31 + customCount;
                     } else {
                         pages = new ArrayList<>(items);
                     }
                     cardNames(pages, openMaster ? FilterScope.MASTER : FilterScope.NORMAL, (android.content.res.Resources) param.args[0], classLoader);
                     currentCategories = FilterStripOverlay.buildCategories(pages, openMaster, customCount);
-                    if (openMaster) lastMasterCategories = currentCategories;
-                    else lastNormalCategories = currentCategories;
+                    if (openMaster) {
+                        // 禁止短列表或退化单分类覆盖有效缓存
+                        if (currentCategories != null && currentCategories.sections.size() > 1) {
+                            lastMasterCategories = currentCategories;
+                        }
+                    } else if (currentCategories != null && !pages.isEmpty()) {
+                        lastNormalCategories = currentCategories;
+                    }
                     currentTotal = pages.size();
                     boolean reversed = listArg > 0 && Boolean.TRUE.equals(param.args[listArg - 1]);
                     currentReversed = reversed;
@@ -813,26 +1107,61 @@ public final class LegacyFilterPanel {
         });
     }
 
-    /** One item per preset page: custom presets by preset name, built-in ones as the filter's strip item. */
+    /** 大师预设异步重建落地后，若当前滤镜条正开启且签名变化，自动触发一次热刷新。 */
+    private static void onMasterPresetsUpdated() {
+        main.post(() -> {
+            Object presenter = open;
+            if (presenter == null || !openMaster) return;
+            List<Object> presets = MasterPresets.list();
+            if (presets.isEmpty()) return;
+            int custom = MasterPresets.customCount(presets);
+            int signature = presets.size() * 31 + custom;
+            if (signature == lastMasterReloadSignature) return;
+            try {
+                Log.i(TAG, "master presets rebuilt asynchronously, refreshing strip (size="
+                    + presets.size() + ", custom=" + custom + ")");
+                Symbols.get().call("FilterPresenter.reloadStrip", presenter);
+            } catch (Throwable error) {
+                Log.e(TAG, "async master strip refresh failed", error);
+            }
+        });
+    }
+
+    /**
+     * 按页构建大师模式滤镜条：先置自定义预设，再置内置滤镜；若 preset 列表仍短于内置滤镜数，
+     * 直接由 filterItems 完整兜底，绝不截断导致首开残缺或无分类。
+     */
     private static ArrayList<Object> presetItems(Symbols symbols, Object presenter, List<?> filterItems, List<Object> presets, ClassLoader classLoader) throws Throwable {
         ownItems.clear();
         int custom = MasterPresets.customCount(presets);
-        int total = (Integer) symbols.call("FilterPresenter.styleCount", presenter);
         Map<String, Object> byType = new HashMap<>();
-        for (Object item : filterItems) byType.put((String) XposedHelpers.getObjectField(item, "mType"), item);
-        ArrayList<Object> pages = new ArrayList<>(total);
-        for (int page = 0; page < total && page < presets.size(); page++) {
-            Object preset = presets.get(page);
+        for (Object item : filterItems) {
+            if (item == null) continue;
+            byType.put((String) XposedHelpers.getObjectField(item, "mType"), item);
+        }
+        int expectedTotal = custom + filterItems.size();
+        ArrayList<Object> pages = new ArrayList<>(expectedTotal);
+        for (int i = 0; i < custom && i < presets.size(); i++) {
+            Object preset = presets.get(i);
             String type = MasterPresets.filterType(preset);
-            Object item = byType.get(type);
-            String name = page < custom ? MasterPresets.name(preset) : null;
-            if (name != null) {
-                item = item(classLoader, type, name);
-                ownItems.add(item);
-            } else if (item == null) {
-                item = item(classLoader, type, type);
-            }
+            String name = MasterPresets.name(preset);
+            Object item = name != null ? item(classLoader, type, name) : byType.get(type);
+            if (item == null) item = item(classLoader, type, type);
+            if (name != null) ownItems.add(item);
             pages.add(item);
+        }
+        if (presets.size() >= custom + filterItems.size()) {
+            for (int page = custom; page < presets.size(); page++) {
+                Object preset = presets.get(page);
+                String type = MasterPresets.filterType(preset);
+                Object item = byType.get(type);
+                if (item == null) item = item(classLoader, type, type);
+                pages.add(item);
+            }
+        } else {
+            for (Object item : filterItems) {
+                if (item != null) pages.add(item);
+            }
         }
         return pages;
     }

@@ -71,12 +71,21 @@ final class MasterPresetListSync {
         final Symbols symbols = Symbols.get();
         final Class<?> filterSource = symbols.cls("FilterSource");
         traceStorageWrites(symbols);
+        // 构造期即追踪 EffectData 实例，避免首次打开滤镜条时 manager 尚未记录
+        XposedBridge.hookAllConstructors(symbols.cls("EffectData"), new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                MasterPresets.track(param.thisObject);
+            }
+        });
         XposedBridge.hookMethod(symbols.method("EffectData.rebuild"), new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 try {
                     settleEarly(symbols, classLoader, filterSource, param.thisObject);
                 } catch (Throwable error) {
                     Log.e(TAG, "early master preset selection check failed", error);
+                }
+                if (!MasterPresets.isSyncing()) {
+                    MasterPresets.notifyRebuilt();
                 }
             }
         });
